@@ -204,7 +204,7 @@ function classifyUserIntent(message, chatMode = 'default') {
       (asksAboutVikash || !/python code|java code|bug|bugs|debug|write code|code likho|program/i.test(m)));
 
   const needsInstagramStats =
-    /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|post|posts|पोस्ट|पोस्ट्स|like|likes|लाइक|लाइक्स|view|views|व्यू|व्यूज|व्यूज़|comment|comments|कमेंट|कमेंट्स|reel|reels|रील|रील्स|रियल|creator/i.test(
+    /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|view|views|व्यू|व्यूज|व्यूज़|comment|comments|कमेंट|कमेंट्स|reel|reels|रील|रील्स|रियल|creator/i.test(
       m
     );
 
@@ -395,15 +395,19 @@ async function fetchInstagramData() {
 
   try {
     const profileUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}?fields=username,name,biography,followers_count,follows_count,media_count&access_token=${encodeURIComponent(token)}`;
-    const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=8&access_token=${encodeURIComponent(token)}`;
+    const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, mRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 2500),
-      fetchWithTimeout(mediaUrl, {}, 2500)
+      fetchWithTimeout(profileUrl, {}, 3000),
+      fetchWithTimeout(mediaUrl, {}, 3800)
     ]);
     if (!pRes.ok) return null;
     const profile = await pRes.json();
     const mediaJson = mRes.ok ? await mRes.json() : { data: [] };
+
+    const sortedMedia = (Array.isArray(mediaJson.data) ? mediaJson.data : []).sort(
+      (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+    );
 
     cachedInstagram = {
       username: profile.username || '',
@@ -411,19 +415,17 @@ async function fetchInstagramData() {
       bio: profile.biography || '',
       followersCount: profile.followers_count ?? 0,
       followsCount: profile.follows_count ?? 0,
-      mediaCount: profile.media_count ?? 0,
-      posts: Array.isArray(mediaJson.data)
-        ? mediaJson.data.map((p, idx) => ({
-            index: idx + 1,
-            caption: (p.caption || '').slice(0, 120),
-            type: p.media_type,
-            likes: p.like_count ?? 0,
-            comments: p.comments_count ?? 0,
-            timestamp: p.timestamp || '',
-            permalink: p.permalink || '',
-            image: p.thumbnail_url || p.media_url || ''
-          }))
-        : []
+      mediaCount: profile.media_count ?? sortedMedia.length,
+      posts: sortedMedia.map((p, idx) => ({
+        index: idx + 1,
+        caption: (p.caption || '').slice(0, 120),
+        type: p.media_type,
+        likes: p.like_count ?? 0,
+        comments: p.comments_count ?? 0,
+        timestamp: p.timestamp || '',
+        permalink: p.permalink || '',
+        image: p.thumbnail_url || p.media_url || ''
+      }))
     };
     cachedInstagramAt = now;
     return cachedInstagram;
@@ -444,11 +446,11 @@ async function fetchFacebookData() {
 
   try {
     const profileUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=id,name,about,category,fan_count,followers_count,link&access_token=${encodeURIComponent(token)}`;
-    const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,likes.summary(true),comments.summary(true)&limit=8&access_token=${encodeURIComponent(token)}`;
+    const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,likes.summary(true),comments.summary(true)&limit=30&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, postsRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 2500),
-      fetchWithTimeout(postsUrl, {}, 2500)
+      fetchWithTimeout(profileUrl, {}, 3000),
+      fetchWithTimeout(postsUrl, {}, 3500)
     ]);
     if (!pRes.ok) return null;
     const profile = await pRes.json();
@@ -479,6 +481,75 @@ async function fetchFacebookData() {
   } catch {
     return cachedFacebook;
   }
+}
+
+function formatInstagramSummaryForPrompt(igData, userMessage = '') {
+  const posts = Array.isArray(igData?.posts) ? igData.posts : [];
+  const totalFetched = posts.length;
+
+  const formatLine = (p, tag = '') =>
+    `- ${tag ? `[${tag}] ` : ''}Post #${p.index} (${p.type}): "${p.caption || 'No caption'}" | Likes: ${p.likes} | Comments: ${p.comments}${p.timestamp ? ` | Date: ${p.timestamp.slice(0, 10)}` : ''} | Link: ${p.permalink}`;
+
+  const sections = [];
+  sections.push(
+    `@${igData.username} | Followers: ${igData.followersCount} | Following: ${igData.followsCount} | Total Posts: ${igData.mediaCount} (Full Archive Loaded: ${totalFetched} posts)`
+  );
+
+  if (totalFetched > 0) {
+    // 1. Latest 8 posts
+    const latestPosts = posts.slice(0, 8);
+    sections.push(
+      `LATEST POSTS (Post #1 is the newest):\n${latestPosts.map((p) => formatLine(p)).join('\n')}`
+    );
+
+    // 2. Oldest overall + Oldest Photo + Oldest Reel
+    const oldestOverall = posts[totalFetched - 1];
+    const photoPosts = posts.filter((p) => p.type === 'IMAGE' || p.type === 'CAROUSEL_ALBUM');
+    const videoPosts = posts.filter((p) => p.type === 'VIDEO');
+    const oldestPhoto = photoPosts.length > 0 ? photoPosts[photoPosts.length - 1] : null;
+    const oldestReel = videoPosts.length > 0 ? videoPosts[videoPosts.length - 1] : null;
+
+    const highlights = [];
+    if (oldestOverall) highlights.push(formatLine(oldestOverall, 'OLDEST POST OVERALL'));
+    if (oldestPhoto && oldestPhoto.permalink !== oldestOverall?.permalink) {
+      highlights.push(formatLine(oldestPhoto, 'OLDEST PHOTO'));
+    } else if (oldestPhoto) {
+      highlights.push('(Note: The OLDEST POST OVERALL above is also the OLDEST PHOTO.)');
+    }
+    if (oldestReel && oldestReel.permalink !== oldestOverall?.permalink) {
+      highlights.push(formatLine(oldestReel, 'OLDEST REEL/VIDEO'));
+    }
+
+    // 3. Most Liked & Most Commented
+    const mostLiked = [...posts].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
+    const mostCommented = [...posts].sort((a, b) => (b.comments || 0) - (a.comments || 0))[0];
+    if (mostLiked) highlights.push(formatLine(mostLiked, 'MOST LIKED POST'));
+    if (mostCommented && mostCommented.permalink !== mostLiked?.permalink) {
+      highlights.push(formatLine(mostCommented, 'MOST COMMENTED POST'));
+    }
+
+    sections.push(`ARCHIVE HIGHLIGHTS (Across all ${totalFetched} posts):\n${highlights.join('\n')}`);
+
+    // 4. Year-specific posts if user mentions a year like 2022, 2023, 2024, 2025
+    const yearMatches = String(userMessage || '').match(/\b(201\d|202\d)\b/g);
+    if (yearMatches && yearMatches.length > 0) {
+      const uniqueYears = [...new Set(yearMatches)];
+      const yearPosts = posts
+        .filter((p) => uniqueYears.some((yr) => String(p.timestamp || '').startsWith(yr)))
+        .slice(0, 8);
+      if (yearPosts.length > 0) {
+        sections.push(
+          `POSTS FROM ${uniqueYears.join('/')}:\n${yearPosts.map((p) => formatLine(p)).join('\n')}`
+        );
+      }
+    }
+  }
+
+  sections.push(
+    `NOTE: Always answer using these exact live Likes, Comments, Dates, and Links. If asked for the oldest PHOTO specifically, use [OLDEST PHOTO] (not a Reel/Video). If asked about Reel/Post views specifically, give the exact live Likes & Comments from above and politely mention that Instagram API only provides Likes & Comments (not live view count).`
+  );
+
+  return sections.join('\n\n');
 }
 
 function getSocialLinks(ghData, igData, customKnowledge) {
@@ -703,6 +774,7 @@ function formatNoteRelativeAge(createdAtIso) {
 
 function buildModularSystemPrompt({
   intent,
+  userMessage,
   chatMode,
   isLiveCall,
   visitorName,
@@ -817,12 +889,7 @@ function buildModularSystemPrompt({
 
   if (intent.needsInstagramStats) {
     const igSummary = igData
-      ? `@${igData.username} | Followers: ${igData.followersCount} | Following: ${igData.followsCount} | Total Posts: ${igData.mediaCount}\nRecent Posts (Post #1 is the LATEST post/reel):\n${igData.posts
-          .map(
-            (p) =>
-              `- Post #${p.index} (${p.type}): "${p.caption || 'No caption'}" | Likes: ${p.likes} | Comments: ${p.comments}${p.timestamp ? ` | Date: ${p.timestamp.slice(0, 10)}` : ''} | Link: ${p.permalink}`
-          )
-          .join('\n')}\nNOTE: Always answer using these exact live Likes and Comments counts. If asked about Reel/Post views specifically, give the exact live Likes & Comments from above and politely mention that Instagram API only provides Likes & Comments (not live view count).`
+      ? formatInstagramSummaryForPrompt(igData, userMessage)
       : 'Instagram Graph API is not connected yet (tell the user politely that live Instagram stats will appear once IG token is connected, and share the Instagram profile link if available).';
     lines.push(`INSTAGRAM DATA (LIVE):\n${igSummary}`);
   }
@@ -831,6 +898,7 @@ function buildModularSystemPrompt({
     const fbSummary = `Page Name: ${fbData.name}${fbData.category ? ` (${fbData.category})` : ''} | Followers: ${fbData.followersCount} | Page Likes: ${fbData.likesCount}${fbData.link ? ` | Page Link: ${fbData.link}` : ''}\nRecent Facebook Posts (Post #1 is the LATEST post):\n${
       fbData.posts.length > 0
         ? fbData.posts
+            .slice(0, 10)
             .map(
               (p) =>
                 `- Post #${p.index}: "${p.text}" | Likes: ${p.likes} | Comments: ${p.comments}${p.createdTime ? ` | Date: ${p.createdTime.slice(0, 10)}` : ''}${p.permalink ? ` | Link: ${p.permalink}` : ''}`
@@ -876,7 +944,7 @@ function selectContextActionButtons(message, socialLinks) {
   if (/github|repo|प्रोजेक्ट|project/i.test(m) && socialLinks.github) {
     btns.push({ label: 'GitHub Profile', href: socialLinks.github, type: 'GITHUB' });
   }
-  if (/instagram|insta|इंस्टा|follower|post|like|comment/i.test(m) && socialLinks.instagram) {
+  if (/instagram|insta|इंस्टा|follower|post|photo|फोटो|like|comment/i.test(m) && socialLinks.instagram) {
     btns.push({ label: 'Instagram', href: socialLinks.instagram, type: 'INSTAGRAM' });
   }
   if (/linkedin|linedin|लिंक्डइन|resume|cv|hire|intern/i.test(m) && socialLinks.linkedin) {
@@ -956,7 +1024,9 @@ function buildRichPreviewsForReply(replyText, igData, fbData) {
         previews.push({
           url: p.permalink,
           domain: 'instagram.com',
-          title: p.caption ? p.caption.slice(0, 75) : `Instagram ${p.type === 'VIDEO' ? 'Reel' : 'Post'} (@${igData.username})`,
+          title: p.caption
+            ? p.caption.slice(0, 75)
+            : `Instagram ${p.type === 'VIDEO' ? 'Reel' : 'Post'} (@${igData.username})`,
           subtitle: `♥ ${p.likes} Likes • 💬 ${p.comments} Comments`,
           image: p.image || '',
           favicon: 'https://www.google.com/s2/favicons?domain=instagram.com&sz=64',
@@ -995,6 +1065,7 @@ function buildGracefulOfflineReply(message) {
   }
   return '';
 }
+
 async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
   const cleanKey = String(apiKey || '').trim();
   const models = await getCandidateModels(cleanKey);
@@ -1289,6 +1360,7 @@ export default async (req) => {
 
     const systemInstruction = buildModularSystemPrompt({
       intent,
+      userMessage,
       chatMode,
       isLiveCall,
       visitorName: effectiveVisitorName,
