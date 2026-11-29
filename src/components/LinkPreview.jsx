@@ -11,7 +11,6 @@ export function extractPreviewableUrls(text, recommendedProjects = [], richPrevi
   const found = [];
   const seen = new Set();
 
-  // Skip URLs already displayed inside GitHub / Live Demo Project Cards
   const projectUrlSet = new Set();
   for (const p of Array.isArray(recommendedProjects) ? recommendedProjects : []) {
     if (p?.githubUrl) projectUrlSet.add(String(p.githubUrl).trim().replace(/\/+$/, '').toLowerCase());
@@ -26,7 +25,6 @@ export function extractPreviewableUrls(text, recommendedProjects = [], richPrevi
       const u = new URL(href);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
       const host = u.hostname.replace(/^www\./, '').toLowerCase();
-      // Skip WhatsApp direct chat links (already have dedicated buttons/lead cards)
       if (host === 'wa.me' || host === 'api.whatsapp.com') return;
       const norm = u.href.replace(/\/+$/, '').toLowerCase();
       if (seen.has(norm) || projectUrlSet.has(norm)) return;
@@ -35,25 +33,21 @@ export function extractPreviewableUrls(text, recommendedProjects = [], richPrevi
     } catch {}
   };
 
-  // Prioritize server-verified rich previews (e.g., Instagram / Facebook posts with thumbnails)
   for (const rp of Array.isArray(richPreviews) ? richPreviews : []) {
     if (rp?.url) pushIfValid(rp.url);
   }
 
-  // Extract Markdown links [label](https://...)
   const mdRegex = /\[[^\]]+\]\(((?:https?:\/\/|www\.)[^)\s]+)\)/gi;
   let m;
   while ((m = mdRegex.exec(raw)) !== null) {
     pushIfValid(m[1]);
   }
 
-  // Extract bare URLs
   const bareRegex = /\b((?:https?:\/\/|www\.)[^\s<>"'()]+)/gi;
   while ((m = bareRegex.exec(raw)) !== null) {
     pushIfValid(m[1]);
   }
 
-  // Strictly cap at 2 previews per message so the chat remains clean and uncluttered
   return found.slice(0, 2);
 }
 
@@ -94,7 +88,10 @@ function LinkPreviewCard({ preview, onLinkClick }) {
             src={preview.image}
             alt={preview.title || preview.domain}
             loading="lazy"
-            onError={() => setImgFailed(true)}
+            onError={() => {
+              console.log(`[Vikash AI Fallback] Preview thumbnail broken for ${preview.domain} -> falling back to favicon`);
+              setImgFailed(true);
+            }}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
           {isVideo && (
@@ -114,7 +111,10 @@ function LinkPreviewCard({ preview, onLinkClick }) {
               src={preview.favicon}
               alt={preview.domain}
               loading="lazy"
-              onError={() => setIconFailed(true)}
+              onError={() => {
+                console.log(`[Vikash AI Fallback] Favicon broken for ${preview.domain} -> falling back to generic link icon`);
+                setIconFailed(true);
+              }}
               className="w-6 h-6 object-contain"
             />
           ) : (
@@ -184,7 +184,6 @@ export default function LinkPreviewList({
       }
     }
 
-    // Separate cached/rich items from URLs that need a network fetch
     const instantItems = [];
     let pendingNetwork = 0;
     for (const url of urls) {
@@ -237,6 +236,7 @@ export default function LinkPreviewList({
               : '',
             kind: 'website'
           };
+          console.log(`[Vikash AI Fallback] LinkPreview API failed for ${fallbackDomain || url} -> using local domain fallback card`);
           linkPreviewMemoryCache.set(norm, fallback);
           return fallback;
         })

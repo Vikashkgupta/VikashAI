@@ -75,8 +75,8 @@ function getISTDateTime() {
 
 function getOrderedCandidateModels() {
   const ordered = [
-    'gemini-2.5-flash',
     'gemini-flash-latest',
+    'gemini-2.5-flash',
     'gemini-flash-lite-latest',
     'gemma-3-27b-it',
     'gemma-3-12b-it'
@@ -85,7 +85,7 @@ function getOrderedCandidateModels() {
   const pool =
     ordered.length > 0
       ? ordered
-      : ['gemini-2.5-flash', 'gemini-flash-latest', 'gemma-3-27b-it'];
+      : ['gemini-flash-latest', 'gemini-2.5-flash', 'gemma-3-27b-it'];
 
   if (cachedWorkingModel && !notFoundModels.has(cachedWorkingModel) && !isModelCoolingDown(cachedWorkingModel)) {
     return [cachedWorkingModel, ...pool.filter((m) => m !== cachedWorkingModel)];
@@ -162,8 +162,6 @@ function classifyUserIntent(message, chatMode = 'default') {
         m
       ));
 
-  // Give Gemini autonomous Google Search control on all non-greeting, non-personal/social-only turns
-  // so Gemini itself reads the prompt, fixes voice/spelling typos, and decides whether to search.
   const isPureVikashPersonalQuery =
     (needsGitHub || needsInstagramStats || needsFacebookStats || needsSocialLinks || needsAboutBio) &&
     !asksExternalUniversityOrSite &&
@@ -305,7 +303,8 @@ async function fetchGitHubData() {
     };
     cachedGithubAt = now;
     return cachedGithub;
-  } catch {
+  } catch (err) {
+    console.log('[Vikash AI Fallback] GitHub API fetch failed -> using cached data if available:', err?.message || 'error');
     return cachedGithub;
   }
 }
@@ -328,7 +327,10 @@ async function fetchInstagramData() {
       fetchWithTimeout(profileUrl, {}, 2800),
       fetchWithTimeout(mediaUrl, {}, 3500)
     ]);
-    if (!pRes.ok) return null;
+    if (!pRes.ok) {
+      console.log(`[Vikash AI Fallback] Instagram API HTTP ${pRes.status} -> using cached data if available`);
+      return cachedInstagram;
+    }
     const profile = await pRes.json();
     const mediaJson = mRes.ok ? await mRes.json() : { data: [] };
 
@@ -356,7 +358,8 @@ async function fetchInstagramData() {
     };
     cachedInstagramAt = now;
     return cachedInstagram;
-  } catch {
+  } catch (err) {
+    console.log('[Vikash AI Fallback] Instagram API fetch exception -> using cached data if available:', err?.message || 'error');
     return cachedInstagram;
   }
 }
@@ -379,7 +382,10 @@ async function fetchFacebookData() {
       fetchWithTimeout(profileUrl, {}, 2800),
       fetchWithTimeout(postsUrl, {}, 3500)
     ]);
-    if (!pRes.ok) return null;
+    if (!pRes.ok) {
+      console.log(`[Vikash AI Fallback] Facebook API HTTP ${pRes.status} -> using cached data if available`);
+      return cachedFacebook;
+    }
     const profile = await pRes.json();
     const postsJson = postsRes.ok ? await postsRes.json() : { data: [] };
 
@@ -411,7 +417,8 @@ async function fetchFacebookData() {
     };
     cachedFacebookAt = now;
     return cachedFacebook;
-  } catch {
+  } catch (err) {
+    console.log('[Vikash AI Fallback] Facebook API fetch exception -> using cached data if available:', err?.message || 'error');
     return cachedFacebook;
   }
 }
@@ -653,6 +660,7 @@ async function fetchLiveCustomNotes() {
     cachedCustomNotesAt = now;
     return res.data;
   }
+  console.log('[Vikash AI Fallback] Supabase custom notes fetch skipped/failed -> using cached notes:', res.error || 'empty');
   return cachedCustomNotes || [];
 }
 
@@ -727,6 +735,7 @@ async function saveChatTurnToSupabase({
   );
 
   if (!writeRes.ok) {
+    console.log('[Vikash AI Fallback] Supabase chat save failed (non-blocking):', writeRes.error);
     return { logged: false, reason: writeRes.error };
   }
   return { logged: true, sessionId, messageCount: nextCount };
@@ -771,7 +780,7 @@ function buildConciseSystemPrompt({
 1. Identity: You are Vikash AI (created by Vikash), NEVER Vikash himself. Always refer to Vikash in the third person ("विकास", "वे", "उनका").
 2. Language & Script: Reply in natural Hindi/Hinglish (or pure English if asked in English). Write Hindi words in Devanagari and keep English/technical terms in English. Strictly use ONLY Devanagari and Latin scripts (never Urdu/Arabic/Bengali).
 3. Clean Formatting: Never use LaTeX ($ or \\frac); write clean plain math (e.g., 800 × 20 / 100 = ₹160). Finish every sentence completely.
-4. Autonomous Smart Search & Query Rewriting: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Users often speak via voice-to-text with typos or informal shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). NEVER pass raw typos directly to Google Search. First read the full conversation context, understand the user's true intent, fix spelling/entities, and formulate clean, precise English search queries when calling google_search. For movie/game/event release dates or live facts, NEVER rely on old pre-training memory — ALWAYS verify the latest updated/rescheduled date via google_search first, and compare it with today's date (${ist.dateStr}). For YouTube videos/lectures, share only a verified direct URL from search results if available; if no direct URL is returned, NEVER stay silent — clearly recommend the best verified YouTube channel/playlist names and search keywords. For weather without a city or GPS location, ask which city they want.
+4. Autonomous Smart Search & Query Rewriting: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Users often speak via voice-to-text with typos or informal shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). NEVER pass raw typos directly to Google Search. First read the full conversation context, understand the user's true intent, fix spelling/entities, and formulate clean, precise English search queries when calling google_search. For movie/game/event release dates or live facts, NEVER rely on old pre-training memory — ALWAYS verify the latest updated/rescheduled date via google_search first, and compare it with today's date (${ist.dateStr}). For YouTube videos/lectures, NEVER fabricate or guess an 11-character watch?v= ID; share a direct youtube.com/watch?v= link ONLY if that exact URL appears verbatim in google_search results, otherwise recommend the verified YouTube channel/playlist name and search keywords. For weather without a city or GPS location, ask which city they want.
 5. Vikash Facts: Only use verified facts below for Vikash; never guess. Mention personal details (like friend Akash) only when asked about his personal life.`,
   ];
 
@@ -1026,14 +1035,19 @@ function buildGracefulOfflineReply(message) {
   return '';
 }
 
-/**
- * Fast Parallel Race (Wave 1: 2 models simultaneously) + Instant Rescue
- * Prevents sequential timeouts and keeps response well within Netlify's 10s window.
- */
 async function attemptSingleStream(cleanKey, modelName, systemInstruction, contents, reqSearch, timeoutMs, maxTokens, failedThisTurn) {
   const isGemma = modelName.toLowerCase().includes('gemma');
+  const supportsThinkingConfig = /gemini-2\.5|gemini-flash-latest/i.test(modelName);
   const withSearch = Boolean(reqSearch && !isGemma);
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
+
+  const genConfig = {
+    temperature: withSearch ? 0.25 : 0.45,
+    maxOutputTokens: maxTokens
+  };
+  if (supportsThinkingConfig) {
+    genConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 
   const payload = isGemma
     ? {
@@ -1047,10 +1061,7 @@ async function attemptSingleStream(cleanKey, modelName, systemInstruction, conte
     : {
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents,
-        generationConfig: {
-          temperature: withSearch ? 0.25 : 0.45,
-          maxOutputTokens: maxTokens
-        }
+        generationConfig: genConfig
       };
 
   if (withSearch) {
@@ -1098,19 +1109,19 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
   const failedThisTurn = new Set();
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  // Wave 1: Race top 2 models in parallel so a single slow/429 model never wastes time!
+  // Wave 1: Race top 2 models in parallel
   const wave1 = candidates.slice(0, 2);
   if (wave1.length > 0) {
     try {
       const winner = await Promise.any(
-        wave1.map((m, idx) =>
+        wave1.map((m) =>
           attemptSingleStream(
             cleanKey,
             m,
             systemInstruction,
             contents,
-            useSearch && idx === 0,
-            useSearch ? 5600 : 4200,
+            useSearch,
+            useSearch ? 6200 : 4200,
             maxTokens,
             failedThisTurn
           )
@@ -1118,9 +1129,9 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
       );
       return { ...winner, failedThisTurn };
     } catch (aggErr) {
-      if (Array.isArray(aggErr?.errors)) {
-        errors.push(...aggErr.errors.map((e) => e.message));
-      }
+      const wave1Err = Array.isArray(aggErr?.errors) ? aggErr.errors.map((e) => e.message).join(' | ') : 'wave1 failed';
+      errors.push(wave1Err);
+      console.log('[Vikash AI Fallback] SSE Wave-1 models failed -> falling back to Wave-2:', wave1Err);
     }
   }
 
@@ -1144,9 +1155,9 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
       );
       return { ...winner, failedThisTurn };
     } catch (aggErr) {
-      if (Array.isArray(aggErr?.errors)) {
-        errors.push(...aggErr.errors.map((e) => e.message));
-      }
+      const wave2Err = Array.isArray(aggErr?.errors) ? aggErr.errors.map((e) => e.message).join(' | ') : 'wave2 failed';
+      errors.push(wave2Err);
+      console.log('[Vikash AI Fallback] SSE Wave-2 models failed -> will trigger Buffered Rescue:', wave2Err);
     }
   }
 
@@ -1226,7 +1237,6 @@ export default async (req) => {
     if (req.method === 'GET') {
       const url = new URL(req.url);
 
-      // Safe read-only health check (unauthenticated ?test_db=1 write removed for security)
       if (url.searchParams.get('health') === '1') {
         const { url: sbUrl, keys: sbKeys } = getSupabaseCredentials();
         return jsonResponse(200, {
@@ -1247,7 +1257,7 @@ export default async (req) => {
       );
       return jsonResponse(200, {
         success: true,
-        session: res.ok ? res.data?.[0] || null : null
+        session: res.ok && Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null
       });
     }
 
@@ -1285,6 +1295,9 @@ export default async (req) => {
         'You are Vikash AI. Output only 1 short friendly Hindi/Hinglish greeting line.',
         [{ role: 'user', parts: [{ text: prompt }] }]
       );
+      if (!rescue.ok) {
+        console.log('[Vikash AI Fallback] Welcome Greeting AI failed -> using static greeting:', rescue.errorText);
+      }
       return jsonResponse(200, {
         success: true,
         welcome: rescue.ok ? rescue.text : 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?'
@@ -1357,11 +1370,15 @@ export default async (req) => {
     );
 
     if (!sseResult.ok) {
+      console.log('[Vikash AI Fallback] Primary SSE Stream failed -> switching to Buffered Rescue:', sseResult.errorText);
       const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, sseResult.failedThisTurn);
       const gracefulText = !rescue.ok ? buildGracefulOfflineReply(userMessage) : '';
       const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
 
       if (finalRescueText) {
+        console.log(
+          `[Vikash AI Fallback] Chat served via ${rescue.ok ? `Buffered Rescue (${rescue.modelUsed})` : 'Offline Graceful Reply'}`
+        );
         const supabaseStatus = await saveChatTurnToSupabase({
           sessionId: body.sessionId,
           visitorName: effectiveVisitorName,
@@ -1410,6 +1427,7 @@ export default async (req) => {
       }
 
       const combinedErr = `${sseResult.errorText} | ${rescue.errorText || ''}`;
+      console.log('[Vikash AI Fallback] All AI models & rescue failed -> sending error fallback:', combinedErr);
       const encoder = new TextEncoder();
       const errStream = new ReadableStream({
         start(controller) {
@@ -1493,15 +1511,18 @@ export default async (req) => {
           }
 
           if (!fullReply.trim()) {
+            console.log(`[Vikash AI Fallback] Empty SSE stream from ${sseResult.modelUsed} -> triggering Buffered Rescue`);
             const skipSet = new Set(sseResult.failedThisTurn || []);
             if (sseResult.modelUsed) skipSet.add(sseResult.modelUsed);
             if (cachedWorkingModel === sseResult.modelUsed) cachedWorkingModel = null;
 
             const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipSet);
             if (rescue.ok && rescue.text) {
+              console.log(`[Vikash AI Fallback] Empty stream rescued by ${rescue.modelUsed}`);
               fullReply = rescue.text;
               sendEvent({ type: 'delta', text: fullReply });
             } else {
+              console.log('[Vikash AI Fallback] Empty stream rescue also failed:', rescue.errorText || '');
               sendEvent({
                 type: 'done',
                 isError: true,
@@ -1543,6 +1564,7 @@ export default async (req) => {
 
           controller.close();
         } catch (streamErr) {
+          console.log('[Vikash AI Fallback] SSE stream interrupted mid-flight:', streamErr?.message || 'error');
           sendEvent({
             type: 'done',
             isError: !fullReply.trim(),
@@ -1563,6 +1585,7 @@ export default async (req) => {
       }
     });
   } catch (err) {
+    console.log('[Vikash AI Fallback] Top-level personalChat exception:', err?.message || 'error');
     return jsonResponse(500, {
       success: false,
       isError: true,

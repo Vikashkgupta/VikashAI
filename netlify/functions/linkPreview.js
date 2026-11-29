@@ -175,8 +175,12 @@ export default async (req) => {
         const info = await oembedRes.json();
         if (info?.title) title = String(info.title).slice(0, 110);
         if (info?.author_name) author = String(info.author_name).slice(0, 60);
+      } else {
+        console.log(`[Vikash AI Fallback] YouTube oEmbed HTTP ${oembedRes.status} for ${ytId} -> using generic YouTube title`);
       }
-    } catch {}
+    } catch (ytErr) {
+      console.log(`[Vikash AI Fallback] YouTube oEmbed failed for ${ytId} -> using generic YouTube title:`, ytErr?.name || 'error');
+    }
 
     const payload = {
       ok: true,
@@ -221,11 +225,11 @@ export default async (req) => {
 
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
     if (!res.ok || !contentType.includes('text/html')) {
+      console.log(`[Vikash AI Fallback] LinkPreview non-HTML/status (${res.status}) for ${domain} -> using domain fallback`);
       saveToCache(normalizedUrl, fallbackPayload);
       return jsonResponse(200, fallbackPayload);
     }
 
-    // Read only the first ~65KB of HTML to keep latency ultra-low
     let html = '';
     if (res.body) {
       const reader = res.body.getReader();
@@ -270,7 +274,8 @@ export default async (req) => {
     };
     saveToCache(normalizedUrl, payload);
     return jsonResponse(200, payload);
-  } catch {
+  } catch (err) {
+    console.log(`[Vikash AI Fallback] LinkPreview fetch failed/timeout for ${domain} -> using domain fallback:`, err?.name || 'error');
     saveToCache(normalizedUrl, fallbackPayload);
     return jsonResponse(200, fallbackPayload);
   }

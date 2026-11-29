@@ -208,7 +208,8 @@ export default function App() {
       setMessages((prev) =>
         prev.map((m) => (m.id === targetId ? { ...m, text: welcome, isStreaming: false } : m))
       );
-    } catch {
+    } catch (err) {
+      console.log('[Vikash AI Fallback] Welcome API failed -> using default local greeting:', err?.message || 'error');
       setMessages((prev) =>
         prev.map((m) =>
           m.id === targetId ? { ...m, text: APP_CONFIG.FALLBACK_WELCOME, isStreaming: false } : m
@@ -267,7 +268,9 @@ export default function App() {
             }
           }
         }
-      } catch {}
+      } catch (err) {
+        console.log('[Vikash AI Fallback] Session history restore failed -> starting fresh welcome:', err?.message || 'error');
+      }
       fetchLiveWelcome('welcome-1');
     };
     restoreOrGreet();
@@ -307,7 +310,9 @@ export default function App() {
                 const parts = [a.suburb || a.village || a.town || a.city, a.state].filter(Boolean);
                 if (parts.length > 0) label = parts.join(', ');
               }
-            } catch {}
+            } catch {
+              console.log('[Vikash AI Fallback] Reverse geocoding failed -> using raw GPS coordinates');
+            }
             setCachedGeoStr(label);
           },
           () => {},
@@ -601,9 +606,11 @@ export default function App() {
           const playStatus = await playAudioBlobPromise(audioEntry, playToken);
           if (playStatus === 'stopped' || ttsPlayTokenRef.current !== playToken) break;
           if (playStatus === 'error') {
+            console.log('[Vikash AI Fallback] Audio blob playback error -> using Browser SpeechSynthesis fallback');
             await speakChunkWithBrowserFallback(chunks[i], playToken);
           }
         } else {
+          console.log('[Vikash AI Fallback] Server TTS unavailable/timeout -> using Browser SpeechSynthesis fallback');
           await speakChunkWithBrowserFallback(chunks[i], playToken);
         }
       }
@@ -741,9 +748,11 @@ export default function App() {
             if (audioEntry) {
               const playStatus = await playAudioBlobPromise(audioEntry, livePlayToken);
               if (playStatus === 'error' && ttsPlayTokenRef.current === livePlayToken) {
+                console.log('[Vikash AI Fallback] Live Call audio playback error -> using Browser SpeechSynthesis fallback');
                 await speakChunkWithBrowserFallback(chunk, livePlayToken);
               }
             } else {
+              console.log('[Vikash AI Fallback] Live Call server TTS unavailable -> using Browser SpeechSynthesis fallback');
               await speakChunkWithBrowserFallback(chunk, livePlayToken);
             }
           });
@@ -795,6 +804,7 @@ export default function App() {
       }
 
       if (donePayload?.isError || (!fullText.trim() && !donePayload?.reply)) {
+        console.log('[Vikash AI Fallback] Chat stream returned error/empty -> showing Try Again card:', donePayload?.debugError || 'empty');
         setMessages((prev) =>
           prev.map((m) =>
             m.id === botMsgId
@@ -861,12 +871,14 @@ export default function App() {
       setStreamingMsgId(null);
 
       if (err?.name === 'AbortError') {
+        console.log('[Vikash AI Fallback] Chat request aborted by user or 35s client timeout');
         setMessages((prev) =>
           prev.map((m) => (m.id === botMsgId ? { ...m, isStreaming: false } : m))
         );
         return { ok: false, aborted: true };
       }
 
+      console.log('[Vikash AI Fallback] Chat network/stream exception -> showing Try Again card:', err?.message || 'error');
       setMessages((prev) => [
         ...prev,
         {
@@ -1100,6 +1112,7 @@ export default function App() {
   const startLiveCall = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
+      console.log('[Vikash AI Fallback] SpeechRecognition API not supported in this browser -> Live Call unavailable');
       showToast('Use Chrome for Live Call');
       return;
     }
@@ -1202,6 +1215,7 @@ export default function App() {
     try {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRecognition) {
+        console.log('[Vikash AI Fallback] SpeechRecognition API not supported in this browser -> Voice Input unavailable');
         showToast('Use Chrome for voice input');
         return;
       }
@@ -1265,7 +1279,10 @@ export default function App() {
               <img
                 src={APP_CONFIG.AVATAR_URL}
                 alt="Vikash AI"
-                onError={() => setAvatarError(true)}
+                onError={() => {
+                  console.log('[Vikash AI Fallback] Avatar image failed to load -> showing V monogram');
+                  setAvatarError(true);
+                }}
                 className="w-full h-full rounded-full object-cover"
               />
             ) : (
@@ -1619,7 +1636,6 @@ export default function App() {
         <div ref={messagesEndRef} />
       </main>
 
-      {/* Floating Scroll-to-Bottom Button when user reads earlier messages */}
       {showScrollBottomBtn && !isLiveCallActive && (
         <div className="relative max-w-3xl w-full mx-auto pointer-events-none z-20">
           <button
