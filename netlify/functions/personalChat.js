@@ -9,6 +9,8 @@ const CORS_HEADERS = {
 };
 
 let cachedWorkingModel = null;
+let cachedDiscoveredModels = null;
+let cachedDiscoveredAt = 0;
 const notFoundModels = new Set();
 const quotaCooldownMap = new Map();
 
@@ -73,24 +75,74 @@ function getISTDateTime() {
   return { dateStr, timeStr };
 }
 
-function getOrderedCandidateModels() {
-  const ordered = [
-    'gemini-flash-latest',
-    'gemini-2.5-flash',
-    'gemini-flash-lite-latest',
-    'gemma-3-27b-it',
-    'gemma-3-12b-it'
-  ].filter((m) => !notFoundModels.has(m) && !isModelCoolingDown(m));
+async function discoverAvailableModels(apiKey) {
+  const now = Date.now();
+  if (Array.isArray(cachedDiscoveredModels) && cachedDiscoveredModels.length > 0 && now - cachedDiscoveredAt < 10 * 60 * 1000) {
+    return cachedDiscoveredModels;
+  }
 
-  const pool =
-    ordered.length > 0
-      ? ordered
-      : ['gemini-flash-latest', 'gemini-2.5-flash', 'gemma-3-27b-it'];
+  try {
+    const res = await fetchWithTimeout(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=50',
+      { headers: { 'x-goog-api-key': apiKey } },
+      1800
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const rawModels = Array.isArray(data?.models) ? data.models : [];
+      const usable = rawModels
+        .filter(
+          (m) =>
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent') &&
+            /gemini|gemma/i.test(m.name || '') &&
+            !/embedding|imagen|veo|tts|audio|robotics|computer-use|deep-research/i.test(m.name || '')
+        )
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter(Boolean);
+
+      if (usable.length > 0) {
+        const score = (name) => {
+          const n = name.toLowerCase();
+          if (n === 'gemini-flash-latest') return 1;
+          if (n === 'gemini-flash-lite-latest') return 2;
+          if (n.includes('flash') && !n.includes('lite')) return 3;
+          if (n.includes('flash-lite')) return 4;
+          if (n.includes('gemma-3-27b')) return 5;
+          if (n.includes('gemma')) return 6;
+          if (n.includes('pro')) return 7;
+          return 8;
+        };
+        const sorted = [...new Set(usable)].sort((a, b) => score(a) - score(b));
+        cachedDiscoveredModels = sorted;
+        cachedDiscoveredAt = now;
+        console.log('[Vikash AI Models] Discovered live models:', sorted.join(', '));
+        return sorted;
+      }
+    }
+  } catch (err) {
+    console.log('[Vikash AI Fallback] Live model discovery failed -> using fallback list:', err?.message || 'error');
+  }
+
+  return [
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
+    'gemma-3-27b-it'
+  ];
+}
+
+async function getOrderedCandidateModels(apiKey) {
+  const discovered = await discoverAvailableModels(apiKey);
+  const available = discovered.filter((m) => !notFoundModels.has(m) && !isModelCoolingDown(m));
+  const pool = available.length > 0 ? available : discovered.filter((m) => !notFoundModels.has(m));
+  const finalPool = pool.length > 0 ? pool : discovered;
 
   if (cachedWorkingModel && !notFoundModels.has(cachedWorkingModel) && !isModelCoolingDown(cachedWorkingModel)) {
-    return [cachedWorkingModel, ...pool.filter((m) => m !== cachedWorkingModel)];
+    return [cachedWorkingModel, ...finalPool.filter((m) => m !== cachedWorkingModel)];
   }
-  return pool;
+  return finalPool;
 }
 
 function classifyUserIntent(message, chatMode = 'default') {
@@ -1104,7 +1156,7 @@ async function attemptSingleStream(cleanKey, modelName, systemInstruction, conte
 
 async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
   const cleanKey = String(apiKey || '').trim();
-  const candidates = getOrderedCandidateModels();
+  const candidates = await getOrderedCandidateModels(cleanKey);
   const errors = [];
   const failedThisTurn = new Set();
   const maxTokens = isLiveCall ? 420 : 4096;
@@ -1166,9 +1218,9 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
 
 async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipModels = new Set()) {
   const cleanKey = String(apiKey || '').trim();
-  const allOrdered = getOrderedCandidateModels();
+  const allOrdered = await getOrderedCandidateModels(cleanKey);
   const unskipped = allOrdered.filter((m) => !skipModels.has(m));
-  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))].slice(0, 4);
+  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))].slice(0, 6);
 
   try {
     const winner = await Promise.any(
