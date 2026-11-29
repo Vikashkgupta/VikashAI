@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Simplified, Fast & Secure Personal Assistant Backend (SSE)
+// Vikash AI — Gemini-Controlled Smart Search, Query Rewriting & Fast SSE Backend
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -75,10 +75,9 @@ function getISTDateTime() {
 
 function getOrderedCandidateModels() {
   const ordered = [
+    'gemini-2.5-flash',
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
-    'gemini-3.5-flash-lite',
-    'gemini-2.5-flash',
     'gemma-3-27b-it',
     'gemma-3-12b-it'
   ].filter((m) => !notFoundModels.has(m) && !isModelCoolingDown(m));
@@ -86,7 +85,7 @@ function getOrderedCandidateModels() {
   const pool =
     ordered.length > 0
       ? ordered
-      : ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemma-3-27b-it'];
+      : ['gemini-2.5-flash', 'gemini-flash-latest', 'gemma-3-27b-it'];
 
   if (cachedWorkingModel && !notFoundModels.has(cachedWorkingModel) && !isModelCoolingDown(cachedWorkingModel)) {
     return [cachedWorkingModel, ...pool.filter((m) => m !== cachedWorkingModel)];
@@ -163,15 +162,14 @@ function classifyUserIntent(message, chatMode = 'default') {
         m
       ));
 
-  const needsGoogleSearch =
-    !isGreetingOrShort &&
-    !needsGitHub &&
-    !needsInstagramStats &&
-    !needsFacebookStats &&
-    (asksExternalUniversityOrSite ||
-      /youtube|utube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|one\s*shot|1\s*shot|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|release|movie|film/i.test(
-        m
-      ));
+  // Give Gemini autonomous Google Search control on all non-greeting, non-personal/social-only turns
+  // so Gemini itself reads the prompt, fixes voice/spelling typos, and decides whether to search.
+  const isPureVikashPersonalQuery =
+    (needsGitHub || needsInstagramStats || needsFacebookStats || needsSocialLinks || needsAboutBio) &&
+    !asksExternalUniversityOrSite &&
+    !/news|weather|release|movie|film|youtube|utube|video|lecture|tutorial|today|latest|kab hai|कब है/i.test(m);
+
+  const needsGoogleSearch = !isGreetingOrShort && !isPureVikashPersonalQuery;
 
   return {
     isGreetingOrShort,
@@ -773,7 +771,7 @@ function buildConciseSystemPrompt({
 1. Identity: You are Vikash AI (created by Vikash), NEVER Vikash himself. Always refer to Vikash in the third person ("विकास", "वे", "उनका").
 2. Language & Script: Reply in natural Hindi/Hinglish (or pure English if asked in English). Write Hindi words in Devanagari and keep English/technical terms in English. Strictly use ONLY Devanagari and Latin scripts (never Urdu/Arabic/Bengali).
 3. Clean Formatting: Never use LaTeX ($ or \\frac); write clean plain math (e.g., 800 × 20 / 100 = ₹160). Finish every sentence completely.
-4. Search, Dates & Links: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. For movie/game/event release dates or current facts, NEVER rely on old pre-training memory — ALWAYS verify the latest updated/rescheduled date from Google Search results first, and then compare that latest date with today's date (${ist.dateStr}). For YouTube videos/lectures, share only a verified direct URL from search results if available; if no direct URL is returned, NEVER stay silent — clearly recommend the best verified YouTube channel/playlist names and search keywords to watch it. For weather without a city or GPS location, ask which city they want.
+4. Autonomous Smart Search & Query Rewriting: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Users often speak via voice-to-text with typos or informal shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). NEVER pass raw typos directly to Google Search. First read the full conversation context, understand the user's true intent, fix spelling/entities, and formulate clean, precise English search queries when calling google_search. For movie/game/event release dates or live facts, NEVER rely on old pre-training memory — ALWAYS verify the latest updated/rescheduled date via google_search first, and compare it with today's date (${ist.dateStr}). For YouTube videos/lectures, share only a verified direct URL from search results if available; if no direct URL is returned, NEVER stay silent — clearly recommend the best verified YouTube channel/playlist names and search keywords. For weather without a city or GPS location, ask which city they want.
 5. Vikash Facts: Only use verified facts below for Vikash; never guess. Mention personal details (like friend Akash) only when asked about his personal life.`,
   ];
 
@@ -1112,7 +1110,7 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
             systemInstruction,
             contents,
             useSearch && idx === 0,
-            useSearch ? 5500 : 4200,
+            useSearch ? 5600 : 4200,
             maxTokens,
             failedThisTurn
           )
