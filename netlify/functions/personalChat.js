@@ -81,8 +81,8 @@ function getISTDateTime() {
 
 function getOrderedCandidateModels() {
   const ordered = [
-    'gemini-3.5-flash-lite',
     'gemini-flash-latest',
+    'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
     'gemma-3-27b-it',
     'gemma-3-12b-it'
@@ -113,13 +113,18 @@ function classifyUserIntent(message, chatMode = 'default') {
       m
     );
 
+  const asksAboutProjects =
+    !isGeneralCodingQuestion &&
+    (/(?:^|\s)(?:projects?|प्रोजेक्ट्स?|प्रोजेक्ट)(?:$|\s|[?!.,])/i.test(m) ||
+      (/बनाया|banaya|work|kaam|काम/i.test(m) && asksAboutVikash));
+
   const needsGitHub =
     !isGeneralCodingQuestion &&
     (chatMode === 'recruiter' ||
+      asksAboutProjects ||
       /github|repo|repository|latest commit|portfolio|resume|cv|kshirsagar|laddu ai|artspot|vikashai|vikashbot/i.test(
         m
-      ) ||
-      (/project|projects|प्रोजेक्ट|बनाया/i.test(m) && asksAboutVikash));
+      ));
 
   const needsInstagramStats =
     /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|view|views|व्यू|व्यूज|व्यूज़|comment|comments|कमेंट|कमेंट्स|reel|reels|रील|रील्स|रियल|creator/i.test(
@@ -148,6 +153,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     !isGreetingOrShort &&
     (chatMode === 'recruiter' ||
       needsGitHub ||
+      asksAboutProjects ||
       asksAboutVikash ||
       /about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
         m
@@ -1027,10 +1033,10 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
   const failedThisTurn = new Set();
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  for (const modelName of candidates.slice(0, 3)) {
+  for (const modelName of candidates.slice(0, 2)) {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const withSearch = Boolean(useSearch && !isGemma);
-    const timeoutMs = withSearch ? 5500 : 4500;
+    const timeoutMs = withSearch ? 4200 : 3200;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
 
     const payload = isGemma
@@ -1128,7 +1134,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
           },
           body: JSON.stringify(payload)
         },
-        7000
+        4500
       );
 
       if (res.ok) {
