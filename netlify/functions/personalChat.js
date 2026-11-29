@@ -1033,10 +1033,23 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
   const failedThisTurn = new Set();
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  for (const modelName of candidates.slice(0, 2)) {
+  // Attempt 1: With Google Search (if requested) on the primary model
+  // Attempt 2: Fast direct stream without search tool if search timed out or failed
+  const attempts = useSearch
+    ? [
+        { modelName: candidates[0], withSearch: true, timeoutMs: 4800 },
+        { modelName: candidates[1] || candidates[0], withSearch: false, timeoutMs: 3800 }
+      ]
+    : candidates.slice(0, 2).map((modelName) => ({
+        modelName,
+        withSearch: false,
+        timeoutMs: 3600
+      }));
+
+  for (const { modelName, withSearch: reqSearch, timeoutMs } of attempts) {
+    if (!modelName) continue;
     const isGemma = modelName.toLowerCase().includes('gemma');
-    const withSearch = Boolean(useSearch && !isGemma);
-    const timeoutMs = withSearch ? 4200 : 3200;
+    const withSearch = Boolean(reqSearch && !isGemma);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
 
     const payload = isGemma
@@ -1086,12 +1099,12 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
 
       if (res.status === 404) notFoundModels.add(modelName);
       if (res.status === 429) markModelCooldown(modelName, 60000);
-      failedThisTurn.add(modelName);
+      if (!withSearch) failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
     } catch (err) {
       clearTimeout(timer);
       errors.push(`${modelName}: ${err?.name === 'AbortError' ? 'timeout' : err?.message}`);
-      failedThisTurn.add(modelName);
+      if (!withSearch) failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
     }
   }
@@ -1101,11 +1114,12 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
 
 async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipModels = new Set()) {
   const cleanKey = String(apiKey || '').trim();
-  const pool = getOrderedCandidateModels().filter((m) => !skipModels.has(m));
-  const candidates = pool.length > 0 ? pool : ['gemma-3-27b-it', 'gemini-flash-latest'];
+  const allOrdered = getOrderedCandidateModels();
+  const unskipped = allOrdered.filter((m) => !skipModels.has(m));
+  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))];
   const errors = [];
 
-  for (const modelName of candidates.slice(0, 2)) {
+  for (const modelName of candidates.slice(0, 3)) {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
     const payload = isGemma
@@ -1134,7 +1148,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
           },
           body: JSON.stringify(payload)
         },
-        4500
+        5500
       );
 
       if (res.ok) {
