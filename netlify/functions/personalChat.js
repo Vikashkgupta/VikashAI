@@ -642,6 +642,7 @@ function formatNoteRelativeAge(createdAtIso) {
 function buildModularSystemPrompt({
   intent,
   chatMode,
+  isLiveCall,
   visitorName,
   customKnowledge,
   liveSupabaseNotes,
@@ -668,6 +669,22 @@ function buildModularSystemPrompt({
   if (chatMode === 'recruiter') {
     lines.push(
       `MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, and invite them to connect.`
+    );
+  }
+
+  if (isLiveCall) {
+    lines.push(
+      `MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Reply in 2 to 4 short, natural, spoken conversational sentences (just like a real person talking on a phone call). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, crisp, and direct.`
+    );
+  } else {
+    lines.push(
+      `SMART UI BOXES (Use ONLY when helpful, keep normal chat as plain text):
+- For programming code or terminal commands: use fenced code blocks (\\\`\\\`\\\`language ... \\\`\\\`\\\`).
+- For ready-to-copy text requested by the user (emails, WhatsApp messages, captions, bios, cover letters, prompts): wrap inside :::copy Short Title\\n...\\n:::
+- For step-by-step math solutions: wrap inside :::math Short Title\\n...\\nFinal Answer: ...\\n::: (still NO LaTeX, plain math text only).
+- For important tips, takeaways, or warnings: wrap inside :::tip Short Title\\n...\\n::: or :::warning Short Title\\n...\\n:::
+- For shayari, quotes, or poems: wrap inside :::quote Short Title\\n...\\n:::
+- For comparisons or structured data: use a clean Markdown table (| Col 1 | Col 2 |).`
     );
   }
 
@@ -1127,6 +1144,7 @@ export default async (req) => {
     }
 
     const chatMode = String(body.chatMode || 'default');
+    const isLiveCall = Boolean(body.isLiveCall);
     const intent = classifyUserIntent(userMessage, chatMode);
 
     const [ghData, igData, liveSupabaseNotes] = await Promise.all([
@@ -1147,6 +1165,7 @@ export default async (req) => {
     const systemInstruction = buildModularSystemPrompt({
       intent,
       chatMode,
+      isLiveCall,
       visitorName: effectiveVisitorName,
       customKnowledge: body.customKnowledge,
       liveSupabaseNotes,

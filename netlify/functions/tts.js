@@ -197,6 +197,9 @@ function numberToHindiWords(rawNum) {
 
 function shapeConversationalText(raw) {
   let text = String(raw || '')
+    .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')
+    .replace(/^:::(?:copy|math|tip|warning|note|quote)[^\n]*$/gim, ' ')
+    .replace(/^:::\s*$/gm, ' ')
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|tel:|mailto:)[^)]+\)/gi, '$1')
     .replace(/(?:https?:\/\/|www\.|tel:|mailto:)\S+/gi, ' ')
     .replace(

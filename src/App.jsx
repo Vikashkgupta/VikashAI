@@ -1,58 +1,53 @@
-// File: src/App.jsx
-// Vikash AI — Personal Assistant (React + Tailwind CSS + Netlify Functions)
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
 
-const VIKASH_AVATAR_URL = '/vikash.jpg';
-const LIVE_NETLIFY_SITE = 'https://vikashaiai.netlify.app';
-const API_BASE =
-  typeof window !== 'undefined' &&
-  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-    ? LIVE_NETLIFY_SITE
-    : '';
-const CHAT_API = `${API_BASE}/.netlify/functions/personalChat`;
-const ADMIN_API = `${API_BASE}/.netlify/functions/adminDashboard`;
-const TTS_API = `${API_BASE}/.netlify/functions/tts`;
+const CHAT_API = '/.netlify/functions/personalChat';
+const TTS_API = '/.netlify/functions/tts';
+const ADMIN_API = '/.netlify/functions/adminDashboard';
+const VIKASH_AVATAR_URL = 'https://github.com/Vikashkgupta.png';
+const FALLBACK_WELCOME = 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?';
+
+const INITIAL_CHIPS = [
+  '🚀 Vikash के प्रोजेक्ट्स दिखाओ',
+  '🎓 Education और Skills बताओ',
+  '📸 Instagram स्टेटस बताओ',
+  '🔗 सारे Social Links दो'
+];
 
 const VOICE_OPTIONS = [
   { id: 'vikash', label: 'Vikash', subtitle: 'My Voice (Default)' },
   { id: 'female', label: 'Ananya', subtitle: 'Indian Female' },
-  { id: 'modi', label: 'Narendra Modi', subtitle: 'Famous Voice' },
-  { id: 'amitabh', label: 'Amitabh Bachchan', subtitle: 'Famous Voice' },
-  { id: 'osho', label: 'Osho', subtitle: 'Famous Voice' },
-  { id: 'elon', label: 'Elon Musk', subtitle: 'Famous Voice' },
-  { id: 'trump', label: 'Donald Trump', subtitle: 'Famous Voice' }
+  { id: 'modi', label: 'Narendra Modi', subtitle: 'Celebrity Voice' },
+  { id: 'amitabh', label: 'Amitabh Bachchan', subtitle: 'Celebrity Voice' },
+  { id: 'osho', label: 'Osho', subtitle: 'Philosopher Voice' },
+  { id: 'elon', label: 'Elon Musk', subtitle: 'Tech Founder' },
+  { id: 'trump', label: 'Donald Trump', subtitle: 'Celebrity Voice' }
 ];
-
-const INITIAL_CHIPS = [
-  '🚀 Vikash के प्रोजेक्ट्स दिखाओ',
-  '📸 Instagram स्टेटस और लाइक्स बताओ',
-  '🌦️ आज का मौसम और ताज़ा न्यूज़'
-];
-
-const FALLBACK_WELCOME = 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?';
 
 function getOrCreateSessionId() {
   try {
-    const key = 'vikash_ai_session_id';
-    let id = localStorage.getItem(key);
-    if (!id) {
-      id = `VK-${Math.floor(1000 + Math.random() * 9000)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-      localStorage.setItem(key, id);
-    }
-    return id;
+    const existing = localStorage.getItem('vikash_ai_session_id');
+    if (existing) return existing;
+    const generated = `VK-${Math.random().toString(36).slice(2, 8).toUpperCase()}-${Date.now()
+      .toString(36)
+      .slice(-4)
+      .toUpperCase()}`;
+    localStorage.setItem('vikash_ai_session_id', generated);
+    return generated;
   } catch {
-    return 'VK-GUEST';
+    return `VK-${Date.now().toString(36).toUpperCase()}`;
   }
 }
 
 function getDetectedChatMode() {
   try {
     const params = new URLSearchParams(window.location.search);
-    return params.get('mode') === 'recruiter' ? 'recruiter' : 'default';
-  } catch {
-    return 'default';
-  }
+    const mode = String(params.get('mode') || '').toLowerCase();
+    if (mode === 'recruiter' || mode === 'portfolio' || params.get('portfolio') === 'true') {
+      return 'recruiter';
+    }
+  } catch {}
+  return 'default';
 }
 
 function splitTextIntoSpeechChunks(text, maxLen = 230) {
@@ -91,108 +86,101 @@ function splitTextIntoSpeechChunks(text, maxLen = 230) {
 }
 
 function ActionChipIcon({ type }) {
-  const t = String(type || '').toUpperCase();
-  if (t === 'GITHUB') {
-    return (
-      <svg className="w-3.5 h-3.5 text-neutral-800 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24">
-        <path
-          fillRule="evenodd"
-          clipRule="evenodd"
-          d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
-        />
-      </svg>
-    );
+  switch (type) {
+    case 'GITHUB':
+      return (
+        <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1-.02-1.96-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.96 10.96 0 015.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.66.79.55A11.51 11.51 0 0023.5 12C23.5 5.65 18.35.5 12 .5z" />
+        </svg>
+      );
+    case 'WHATSAPP':
+      return (
+        <svg className="w-3.5 h-3.5 text-emerald-600" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91S17.5 2 12.04 2zm5.79 14.08c-.24.68-1.4 1.3-1.93 1.38-.5.08-1.14.11-1.84-.11-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.29-5.06-4.49-.15-.2-1.21-1.61-1.21-3.07 0-1.46.77-2.18 1.04-2.48.27-.3.6-.37.8-.37.2 0 .4 0 .57.01.18.01.43-.07.67.51.24.59.84 2.04.91 2.19.07.15.12.32.02.52-.1.2-.15.32-.3.5-.15.17-.31.39-.44.52-.15.15-.3.31-.13.61.17.3.77 1.27 1.66 2.06 1.14 1.02 2.11 1.33 2.41 1.48.3.15.47.12.64-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.73.82 2.03.97.3.15.5.22.57.34.07.12.07.72-.17 1.4z" />
+        </svg>
+      );
+    case 'CALL':
+      return (
+        <svg className="w-3.5 h-3.5 text-neutral-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="2"
+            d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"
+          />
+        </svg>
+      );
+    default:
+      return (
+        <svg className="w-3.5 h-3.5 text-neutral-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="2"
+            d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
+          />
+        </svg>
+      );
   }
-  if (t === 'WHATSAPP') {
-    return (
-      <svg className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.9"
-          d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"
-        />
-      </svg>
-    );
-  }
-  if (t === 'CALL') {
-    return (
-      <svg className="w-3.5 h-3.5 text-neutral-700 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.9"
-          d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg className="w-3.5 h-3.5 text-neutral-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.9"
-        d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
-      />
-    </svg>
-  );
 }
 
-function renderInlineMarkdown(rawText) {
-  const sanitizedInput = String(rawText || '')
-    .replace(/__(?:MD)?LINK_\d+__/g, '')
-    .replace(/\$([^$]+)\$/g, '$1');
+function renderInlineMarkdown(line) {
   const tokens = [];
-
-  const pushToken = (label, url) => {
-    const cleanUrl = String(url || '').trim().replace(/[.,!?;:]+$/, '');
-    if (!cleanUrl) return label;
-    const href = /^https?:\/\//i.test(cleanUrl) || cleanUrl.startsWith('tel:')
-      ? cleanUrl
-      : `https://${cleanUrl}`;
+  const pushToken = (label, href) => {
     const idx = tokens.length;
-    tokens.push({ label: label || cleanUrl, href });
+    tokens.push({ label, href });
     return `[[LINKTOKEN_${idx}]]`;
   };
 
-  const step1 = sanitizedInput.replace(
-    /\[([^\]]+)\]\(((?:https?:\/\/|tel:)[^\s)]+)\)/g,
-    (_, label, url) => pushToken(label, url)
+  // 1. Markdown links: [label](url)
+  const step1 = String(line || '').replace(
+    /\[([^\]]+)\]\(((?:https?:\/\/|tel:|mailto:)[^)\s]+)\)/gi,
+    (_, label, href) => pushToken(label, href)
   );
 
-  const step2 = step1.replace(/(https?:\/\/[^\s<>"')\]]+)/g, (url) => {
-    const cleaned = url.replace(/[.,!?;:]+$/, '');
-    const trailing = url.slice(cleaned.length);
-    return `${pushToken(cleaned, cleaned)}${trailing}`;
-  });
-
-  const step3 = step2.replace(
-    /(?<![\w@/.])([a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:ac\.in|edu\.in|gov\.in|org\.in|com|in|org|net|io|ai)(?:\/[^\s<>"')\]]*)?)/gi,
-    (domainUrl) => {
-      const cleaned = domainUrl.replace(/[.,!?;:]+$/, '');
-      const trailing = domainUrl.slice(cleaned.length);
-      return `${pushToken(cleaned, cleaned)}${trailing}`;
+  // 2. Bare URLs: https://..., http://..., www....
+  const step2 = step1.replace(
+    /\b((?:https?:\/\/|www\.)[^\s<>"'()]+(?:\([^\s<>"']*\))?)/gi,
+    (match) => {
+      const cleaned = match.replace(/[.,!?;:]+$/, '');
+      const trailing = match.slice(cleaned.length);
+      const href = /^www\./i.test(cleaned) ? `https://${cleaned}` : cleaned;
+      return pushToken(cleaned, href) + trailing;
     }
   );
 
-  const parts = step3.split(/(\[\[LINKTOKEN_\d+\]\]|\*\*[^*]+\*\*|\*[^*\n]+\*)/g);
+  // 3. Bare emails
+  const step3 = step2.replace(/\b([\w.+-]+@[\w-]+\.[\w.-]+)\b/g, (email) =>
+    pushToken(email, `mailto:${email}`)
+  );
+
+  const parts = step3.split(/(\[\[LINKTOKEN_\d+\]\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g);
   return parts.map((part, i) => {
     const linkMatch = part.match(/^\[\[LINKTOKEN_(\d+)\]\]$/);
     if (linkMatch) {
       const item = tokens[Number(linkMatch[1])];
       if (!item) return null;
-      const isTel = item.href.startsWith('tel:');
+      const isTelOrMail = item.href.startsWith('tel:') || item.href.startsWith('mailto:');
       return (
         <a
           key={i}
           href={item.href}
-          target={isTel ? undefined : '_blank'}
-          rel={isTel ? undefined : 'noopener noreferrer'}
+          target={isTelOrMail ? undefined : '_blank'}
+          rel={isTelOrMail ? undefined : 'noopener noreferrer'}
           className="text-blue-600 hover:text-blue-700 underline underline-offset-2 font-medium break-all"
         >
           {item.label}
         </a>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={i}
+          className="px-1.5 py-0.5 rounded-md bg-neutral-100 border border-neutral-200/80 text-[13px] font-mono text-neutral-800"
+        >
+          {part.slice(1, -1)}
+        </code>
       );
     }
     if (part.startsWith('**') && part.endsWith('**')) {
@@ -213,42 +201,342 @@ function renderInlineMarkdown(rawText) {
   });
 }
 
-function FormattedMessage({ text }) {
-  const lines = String(text || '').split('\n');
+function CopySnippetButton({ text, dark = false }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(String(text || ''));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {}
+  };
+
   return (
-    <div className="space-y-1">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="h-2" />;
-        if (/^[-*_]{3,}$/.test(trimmed)) {
-          return <hr key={idx} className="my-2.5 border-neutral-200" />;
-        }
-        const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-        if (headingMatch) {
-          const level = headingMatch[1].length;
+    <button
+      type="button"
+      onClick={handleCopy}
+      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+        dark
+          ? 'bg-white/10 hover:bg-white/20 text-neutral-100'
+          : 'bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-200'
+      }`}
+    >
+      {copied ? (
+        <>
+          <svg className="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M5 13l4 4L19 7" />
+          </svg>
+          <span>Copied</span>
+        </>
+      ) : (
+        <>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.9"
+              d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
+            />
+          </svg>
+          <span>Copy</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+function renderPlainLines(lines, keyPrefix = 'ln') {
+  return lines.map((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) return <div key={`${keyPrefix}-${idx}`} className="h-1.5" />;
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      return <hr key={`${keyPrefix}-${idx}`} className="my-2.5 border-neutral-200" />;
+    }
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      return (
+        <h4
+          key={`${keyPrefix}-${idx}`}
+          className={`font-semibold text-neutral-900 pt-1.5 ${
+            level <= 2 ? 'text-[15.5px]' : 'text-[14.5px]'
+          }`}
+        >
+          {renderInlineMarkdown(headingMatch[2])}
+        </h4>
+      );
+    }
+    if (trimmed.startsWith('> ')) {
+      return (
+        <div
+          key={`${keyPrefix}-${idx}`}
+          className="pl-3 py-1 border-l-2 border-neutral-400 text-neutral-700 italic leading-relaxed"
+        >
+          {renderInlineMarkdown(trimmed.slice(2))}
+        </div>
+      );
+    }
+    if (trimmed.startsWith('•') || trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      return (
+        <div key={`${keyPrefix}-${idx}`} className="flex items-start gap-2 pl-1 leading-relaxed">
+          <span className="text-neutral-400 mt-0.5">•</span>
+          <span>{renderInlineMarkdown(trimmed.replace(/^[•\-*]\s*/, ''))}</span>
+        </div>
+      );
+    }
+    return (
+      <p key={`${keyPrefix}-${idx}`} className="leading-relaxed">
+        {renderInlineMarkdown(line)}
+      </p>
+    );
+  });
+}
+
+function parseSmartBlocks(rawText) {
+  const lines = String(rawText || '').split('\n');
+  const blocks = [];
+  let textBuf = [];
+  let i = 0;
+
+  const flushText = () => {
+    if (textBuf.length > 0) {
+      blocks.push({ type: 'text', lines: textBuf });
+      textBuf = [];
+    }
+  };
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+
+    // 1. Fenced Code Block (```lang ... ```) — Copyable
+    const codeOpen = trimmed.match(/^```([a-zA-Z0-9_+#.-]*)\s*$/);
+    if (codeOpen) {
+      flushText();
+      const lang = codeOpen[1] || 'code';
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push({ type: 'code', lang, content: codeLines.join('\n') });
+      continue;
+    }
+
+    // 2. Smart Box (:::copy | :::math | :::tip | :::warning | :::note | :::quote)
+    const boxOpen = trimmed.match(/^:::(copy|math|tip|warning|note|quote)(?:\s+(.*))?$/i);
+    if (boxOpen) {
+      flushText();
+      const boxType = boxOpen[1].toLowerCase();
+      const title = (boxOpen[2] || '').trim();
+      const boxLines = [];
+      i += 1;
+      while (i < lines.length && lines[i].trim() !== ':::') {
+        boxLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push({ type: 'box', boxType, title, lines: boxLines });
+      continue;
+    }
+
+    // 3. Markdown Table (| col1 | col2 |) — Visual-only
+    if (
+      trimmed.startsWith('|') &&
+      trimmed.endsWith('|') &&
+      i + 1 < lines.length &&
+      /^\|[\s:-]+(?:\|[\s:-]+)+\|$/.test(lines[i + 1].trim())
+    ) {
+      flushText();
+      const parseRow = (row) =>
+        row
+          .trim()
+          .slice(1, -1)
+          .split('|')
+          .map((cell) => cell.trim());
+
+      const headers = parseRow(lines[i]);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+        rows.push(parseRow(lines[i]));
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    textBuf.push(lines[i]);
+    i += 1;
+  }
+
+  flushText();
+  return blocks;
+}
+
+function FormattedMessage({ text }) {
+  const blocks = parseSmartBlocks(text);
+
+  return (
+    <div className="space-y-2.5">
+      {blocks.map((block, bIdx) => {
+        if (block.type === 'code') {
           return (
-            <h4
-              key={idx}
-              className={`font-semibold text-neutral-900 pt-1.5 ${
-                level <= 2 ? 'text-[15.5px]' : 'text-[14.5px]'
-              }`}
+            <div
+              key={`code-${bIdx}`}
+              className="rounded-2xl overflow-hidden border border-neutral-800 bg-neutral-900 text-neutral-100 shadow-sm my-1.5"
             >
-              {renderInlineMarkdown(headingMatch[2])}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith('•') || trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1 leading-relaxed">
-              <span className="text-neutral-400 mt-0.5">•</span>
-              <span>{renderInlineMarkdown(trimmed.replace(/^[•\-*]\s*/, ''))}</span>
+              <div className="flex items-center justify-between px-3.5 py-2 bg-neutral-800/90 border-b border-neutral-700/80">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-300">
+                  {block.lang || 'code'}
+                </span>
+                <CopySnippetButton text={block.content} dark />
+              </div>
+              <pre className="p-3.5 overflow-x-auto text-[12.5px] leading-relaxed font-mono text-neutral-100">
+                <code>{block.content}</code>
+              </pre>
             </div>
           );
         }
+
+        if (block.type === 'table') {
+          return (
+            <div
+              key={`tbl-${bIdx}`}
+              className="overflow-x-auto rounded-2xl border border-neutral-200 bg-white my-1.5"
+            >
+              <table className="w-full text-left border-collapse text-[13px]">
+                <thead>
+                  <tr className="bg-neutral-100/90 border-b border-neutral-200">
+                    {block.headers.map((h, hIdx) => (
+                      <th key={hIdx} className="px-3 py-2 font-semibold text-neutral-900 whitespace-nowrap">
+                        {renderInlineMarkdown(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {block.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-neutral-50/70">
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="px-3 py-2 text-neutral-800 align-top">
+                          {renderInlineMarkdown(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        if (block.type === 'box') {
+          const boxText = block.lines.join('\n').trim();
+
+          // Copyable Template / Message / Email Box (WITH Copy button)
+          if (block.boxType === 'copy') {
+            return (
+              <div
+                key={`box-${bIdx}`}
+                className="rounded-2xl border border-neutral-200/90 bg-neutral-50/90 overflow-hidden my-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-neutral-100/80 border-b border-neutral-200/80">
+                  <span className="text-xs font-semibold text-neutral-800 truncate">
+                    {block.title || 'Ready to Copy'}
+                  </span>
+                  <CopySnippetButton text={boxText} />
+                </div>
+                <div className="px-3.5 py-3 text-[13.5px] text-neutral-900 space-y-1">
+                  {renderPlainLines(block.lines, `cp-${bIdx}`)}
+                </div>
+              </div>
+            );
+          }
+
+          // Math Solution Box (NO Copy button — highlights Final Answer)
+          if (block.boxType === 'math') {
+            const stepLines = [];
+            const answerLines = [];
+            block.lines.forEach((ln) => {
+              if (/^(?:final\s*answer|answer|अंतिम\s*उत्तर|उत्तर)\s*[:：-]/i.test(ln.trim())) {
+                answerLines.push(ln.trim());
+              } else {
+                stepLines.push(ln);
+              }
+            });
+
+            return (
+              <div
+                key={`box-${bIdx}`}
+                className="rounded-2xl border border-sky-200/80 bg-sky-50/50 overflow-hidden my-1.5"
+              >
+                <div className="px-3.5 py-2 bg-sky-100/60 border-b border-sky-200/70 flex items-center gap-2">
+                  <span className="text-xs font-semibold text-sky-900">
+                    {block.title || 'Step-by-Step Solution'}
+                  </span>
+                </div>
+                <div className="px-3.5 py-3 text-[13.5px] text-neutral-900 space-y-1.5">
+                  {renderPlainLines(stepLines, `math-${bIdx}`)}
+                  {answerLines.length > 0 && (
+                    <div className="mt-2.5 px-3 py-2 rounded-xl bg-sky-600/10 border border-sky-300/80 text-sky-950 font-semibold text-[13.5px]">
+                      {answerLines.map((ans, aIdx) => (
+                        <div key={aIdx}>{renderInlineMarkdown(ans)}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          // Quote / Shayari / Poem Box (NO Copy button)
+          if (block.boxType === 'quote') {
+            return (
+              <div
+                key={`box-${bIdx}`}
+                className="rounded-2xl border-l-4 border-neutral-800 bg-neutral-50 px-4 py-3 my-1.5 space-y-1"
+              >
+                {block.title && (
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                    {block.title}
+                  </div>
+                )}
+                <div className="italic text-[14px] text-neutral-800 leading-relaxed space-y-1">
+                  {renderPlainLines(block.lines, `qt-${bIdx}`)}
+                </div>
+              </div>
+            );
+          }
+
+          // Tip / Warning / Note Callout Box (NO Copy button)
+          const isWarn = block.boxType === 'warning';
+          return (
+            <div
+              key={`box-${bIdx}`}
+              className={`rounded-2xl border px-3.5 py-3 my-1.5 space-y-1 ${
+                isWarn
+                  ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                  : 'border-emerald-200/80 bg-emerald-50/50 text-emerald-950'
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center gap-1.5">
+                <span>{isWarn ? '⚠️' : '💡'}</span>
+                <span>{block.title || (isWarn ? 'ध्यान दें' : 'खास टिप')}</span>
+              </div>
+              <div className="text-[13.5px] text-neutral-800 space-y-1">
+                {renderPlainLines(block.lines, `callout-${bIdx}`)}
+              </div>
+            </div>
+          );
+        }
+
         return (
-          <p key={idx} className="leading-relaxed">
-            {renderInlineMarkdown(line)}
-          </p>
+          <div key={`txt-${bIdx}`} className="space-y-1">
+            {renderPlainLines(block.lines, `txt-${bIdx}`)}
+          </div>
         );
       })}
     </div>
@@ -363,6 +651,11 @@ export default function App() {
   const [toastText, setToastText] = useState('');
   const [cachedGeoStr, setCachedGeoStr] = useState('');
 
+  const [isLiveCallActive, setIsLiveCallActive] = useState(false);
+  const [liveCallPhase, setLiveCallPhase] = useState('idle');
+  const [isLiveMuted, setIsLiveMuted] = useState(false);
+  const [liveInterimText, setLiveInterimText] = useState('');
+
   const abortControllerRef = useRef(null);
   const mainScrollRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -374,6 +667,18 @@ export default function App() {
   const ttsAbortRef = useRef(null);
   const cachedVoicesRef = useRef([]);
   const [loadingAudioMsgId, setLoadingAudioMsgId] = useState(null);
+
+  const liveCallActiveRef = useRef(false);
+  const liveCallPhaseRef = useRef('idle');
+  const isLiveMutedRef = useRef(false);
+  const liveRecognitionRef = useRef(null);
+  const liveSilenceTimerRef = useRef(null);
+  const liveRestartTimerRef = useRef(null);
+  const liveBufferTextRef = useRef('');
+  const liveSpeakingStartedAtRef = useRef(0);
+  const wakeLockRef = useRef(null);
+  const selectedVoiceRef = useRef(selectedVoice);
+  const messagesRef = useRef(messages);
 
   const tapCountRef = useRef(0);
   const tapTimerRef = useRef(null);
@@ -406,6 +711,14 @@ export default function App() {
     setToastText(msg);
     setTimeout(() => setToastText(''), 2500);
   };
+
+  useEffect(() => {
+    selectedVoiceRef.current = selectedVoice;
+  }, [selectedVoice]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     const handleOutsideClick = (e) => {
@@ -617,6 +930,7 @@ export default function App() {
   };
 
   const handleClearChat = () => {
+    stopLiveCall();
     stopAllAudio();
     handleStopGenerating();
     try {
@@ -847,12 +1161,15 @@ export default function App() {
       }
     });
 
-  const handleSpeakMessage = async (msgId, text) => {
+  const handleSpeakMessage = async (msgId, text, options = {}) => {
     const isCurrentlyActive = speakingMsgId === msgId || loadingAudioMsgId === msgId;
     stopAllAudio();
-    if (isCurrentlyActive) return;
+    if (isCurrentlyActive && !options.forcePlay) return;
 
     const clean = String(text || '')
+      .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')
+      .replace(/^:::(?:copy|math|tip|warning|note|quote)[^\n]*$/gim, ' ')
+      .replace(/^:::\s*$/gm, ' ')
       .replace(/\[([^\]]+)\]\((?:https?:\/\/|tel:|mailto:)[^)]+\)/gi, '$1')
       .replace(/(?:https?:\/\/|www\.|tel:|mailto:)\S+/gi, ' ')
       .replace(
@@ -875,7 +1192,7 @@ export default function App() {
     const playToken = ttsPlayTokenRef.current;
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
-    const activeVoiceId = selectedVoice;
+    const activeVoiceId = selectedVoiceRef.current || selectedVoice;
 
     setLoadingAudioMsgId(msgId);
 
@@ -918,9 +1235,9 @@ export default function App() {
     }
   };
 
-  const sendMessage = async (textToSend, isRetry = false) => {
+  const sendMessage = async (textToSend, isRetry = false, options = {}) => {
     const trimmed = String(textToSend || '').trim();
-    if (!trimmed || isBusy) return;
+    if (!trimmed || (isBusy && !options.isLiveCall)) return { ok: false };
 
     userScrolledUpRef.current = false;
 
@@ -939,7 +1256,7 @@ export default function App() {
 
     try {
       const clientDevice = await getDeviceContext();
-      const historyPayload = messages
+      const historyPayload = (messagesRef.current || [])
         .filter((m) => !m.isError && m.text)
         .slice(-8)
         .map((m) => ({ role: m.sender === 'user' ? 'user' : 'model', text: m.text }));
@@ -952,6 +1269,7 @@ export default function App() {
           sessionId,
           visitorName,
           chatMode,
+          isLiveCall: Boolean(options.isLiveCall),
           message: trimmed,
           history: historyPayload,
           clientDevice,
@@ -1053,13 +1371,15 @@ export default function App() {
               : m
           )
         );
+        return { ok: false };
       } else {
+        const finalReplyText = donePayload?.reply || fullText;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === botMsgId
               ? {
                   ...m,
-                  text: donePayload?.reply || fullText,
+                  text: finalReplyText,
                   recommendedProjects: Array.isArray(donePayload?.recommendedProjects)
                     ? donePayload.recommendedProjects
                     : [],
@@ -1074,6 +1394,7 @@ export default function App() {
         if (Array.isArray(donePayload?.quickFollowUps) && donePayload.quickFollowUps.length > 0) {
           setChips(donePayload.quickFollowUps);
         }
+        return { ok: true, msgId: botMsgId, text: finalReplyText };
       }
     } catch (err) {
       clearTimeout(timeoutId);
@@ -1085,7 +1406,7 @@ export default function App() {
         setMessages((prev) =>
           prev.map((m) => (m.id === botMsgId ? { ...m, isStreaming: false } : m))
         );
-        return;
+        return { ok: false, aborted: true };
       }
 
       console.error('[Vikash AI Request Exception]:', err);
@@ -1103,10 +1424,255 @@ export default function App() {
           isStreaming: false
         }
       ]);
+      return { ok: false };
     } finally {
       setIsLoading(false);
     }
   };
+
+  const setLivePhase = (phase) => {
+    liveCallPhaseRef.current = phase;
+    setLiveCallPhase(phase);
+  };
+
+  const clearLiveTimers = () => {
+    if (liveSilenceTimerRef.current) {
+      clearTimeout(liveSilenceTimerRef.current);
+      liveSilenceTimerRef.current = null;
+    }
+    if (liveRestartTimerRef.current) {
+      clearTimeout(liveRestartTimerRef.current);
+      liveRestartTimerRef.current = null;
+    }
+  };
+
+  const acquireWakeLock = async () => {
+    try {
+      if ('wakeLock' in navigator && navigator.wakeLock?.request) {
+        wakeLockRef.current = await navigator.wakeLock.request('screen');
+      }
+    } catch {}
+  };
+
+  const releaseWakeLock = async () => {
+    try {
+      if (wakeLockRef.current) {
+        await wakeLockRef.current.release();
+        wakeLockRef.current = null;
+      }
+    } catch {}
+  };
+
+  const stopLiveRecognition = () => {
+    clearLiveTimers();
+    try {
+      if (liveRecognitionRef.current) {
+        liveRecognitionRef.current.onresult = null;
+        liveRecognitionRef.current.onerror = null;
+        liveRecognitionRef.current.onend = null;
+        liveRecognitionRef.current.stop();
+        liveRecognitionRef.current = null;
+      }
+    } catch {}
+  };
+
+  const handleLiveCallTurn = async (spokenPrompt) => {
+    if (!liveCallActiveRef.current || !spokenPrompt) return;
+    clearLiveTimers();
+    liveBufferTextRef.current = '';
+    setLiveInterimText('');
+    setLivePhase('thinking');
+
+    const result = await sendMessage(spokenPrompt, false, { isLiveCall: true });
+    if (!liveCallActiveRef.current) return;
+
+    if (result?.ok && result.text) {
+      liveSpeakingStartedAtRef.current = Date.now();
+      setLivePhase('speaking');
+      await handleSpeakMessage(result.msgId, result.text, { forcePlay: true });
+      if (liveCallActiveRef.current && liveCallPhaseRef.current === 'speaking') {
+        setLivePhase('listening');
+      }
+    } else if (liveCallActiveRef.current && liveCallPhaseRef.current === 'thinking') {
+      setLivePhase('listening');
+    }
+  };
+
+  const startLiveRecognition = () => {
+    if (!liveCallActiveRef.current || isLiveMutedRef.current) return;
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      showToast('Live Voice Call के लिए Chrome ब्राउज़र इस्तेमाल करें');
+      stopLiveCall();
+      return;
+    }
+
+    stopLiveRecognition();
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = 'hi-IN';
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      liveRecognitionRef.current = recognition;
+
+      recognition.onresult = (event) => {
+        if (!liveCallActiveRef.current || isLiveMutedRef.current) return;
+
+        let newlyFinal = '';
+        let currentInterim = '';
+
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const transcript = String(event.results[i][0]?.transcript || '').trim();
+          if (!transcript) continue;
+          if (event.results[i].isFinal) {
+            newlyFinal = (newlyFinal + ' ' + transcript).trim();
+          } else {
+            currentInterim = (currentInterim + ' ' + transcript).trim();
+          }
+        }
+
+        const freshSpoken = (newlyFinal + ' ' + currentInterim).trim();
+        if (!freshSpoken) return;
+
+        // Instant Barge-In: अगर AI बोल रहा है और यूज़र बीच में बोल दे, तो AI तुरंत रुककर नई बात सुनेगा
+        if (liveCallPhaseRef.current === 'speaking') {
+          const elapsedSinceSpeak = Date.now() - liveSpeakingStartedAtRef.current;
+          if (elapsedSinceSpeak < 650 || freshSpoken.length < 2) return;
+          stopAllAudio();
+          liveBufferTextRef.current = '';
+          setLivePhase('listening');
+        } else if (liveCallPhaseRef.current === 'thinking') {
+          if (freshSpoken.length < 3) return;
+          handleStopGenerating();
+          liveBufferTextRef.current = '';
+          setLivePhase('listening');
+        }
+
+        if (newlyFinal) {
+          liveBufferTextRef.current = (liveBufferTextRef.current + ' ' + newlyFinal).trim();
+        }
+
+        const combinedDraft = (liveBufferTextRef.current + ' ' + currentInterim).trim();
+        setLiveInterimText(combinedDraft);
+
+        if (liveSilenceTimerRef.current) {
+          clearTimeout(liveSilenceTimerRef.current);
+        }
+        // 1.5 सेकंड बोलना रुकते ही अपने-आप AI को भेज देगा
+        liveSilenceTimerRef.current = setTimeout(() => {
+          const promptToSend = (liveBufferTextRef.current + ' ' + currentInterim).trim();
+          if (
+            promptToSend &&
+            liveCallActiveRef.current &&
+            liveCallPhaseRef.current === 'listening'
+          ) {
+            handleLiveCallTurn(promptToSend);
+          }
+        }, 1500);
+      };
+
+      recognition.onerror = (event) => {
+        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+          showToast('माइक की अनुमति (Microphone Permission) दें');
+          stopLiveCall();
+        }
+      };
+
+      recognition.onend = () => {
+        if (liveCallActiveRef.current && !isLiveMutedRef.current) {
+          liveRestartTimerRef.current = setTimeout(() => {
+            if (liveCallActiveRef.current && !isLiveMutedRef.current) {
+              startLiveRecognition();
+            }
+          }, 250);
+        }
+      };
+
+      recognition.start();
+    } catch {
+      if (liveCallActiveRef.current && !isLiveMutedRef.current) {
+        liveRestartTimerRef.current = setTimeout(() => startLiveRecognition(), 500);
+      }
+    }
+  };
+
+  const startLiveCall = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      showToast('Live Voice Call के लिए Chrome ब्राउज़र का उपयोग करें');
+      return;
+    }
+
+    stopAllAudio();
+    handleStopGenerating();
+
+    liveCallActiveRef.current = true;
+    isLiveMutedRef.current = false;
+    liveBufferTextRef.current = '';
+
+    setIsLiveCallActive(true);
+    setIsLiveMuted(false);
+    setLiveInterimText('');
+    setLivePhase('listening');
+
+    acquireWakeLock();
+    try {
+      if ('mediaSession' in navigator && typeof window.MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new window.MediaMetadata({
+          title: 'Vikash AI — Live Call',
+          artist: activeVoiceObj.label
+        });
+      }
+    } catch {}
+
+    startLiveRecognition();
+    showToast('Live Call चालू हो गई — बोलिए!');
+  };
+
+  const stopLiveCall = () => {
+    if (!liveCallActiveRef.current && !isLiveCallActive) return;
+    liveCallActiveRef.current = false;
+    isLiveMutedRef.current = false;
+    liveBufferTextRef.current = '';
+
+    stopLiveRecognition();
+    stopAllAudio();
+    handleStopGenerating();
+    releaseWakeLock();
+
+    setIsLiveCallActive(false);
+    setIsLiveMuted(false);
+    setLiveInterimText('');
+    setLivePhase('idle');
+  };
+
+  const toggleLiveMute = () => {
+    const nextMuted = !isLiveMutedRef.current;
+    isLiveMutedRef.current = nextMuted;
+    setIsLiveMuted(nextMuted);
+    if (nextMuted) {
+      stopLiveRecognition();
+      setLiveInterimText('');
+    } else if (liveCallActiveRef.current) {
+      startLiveRecognition();
+    }
+  };
+
+  const handleManualInterrupt = () => {
+    if (!liveCallActiveRef.current) return;
+    stopAllAudio();
+    handleStopGenerating();
+    liveBufferTextRef.current = '';
+    setLiveInterimText('');
+    setLivePhase('listening');
+  };
+
+  useEffect(() => {
+    return () => {
+      stopLiveCall();
+    };
+  }, []);
 
   const handleVoiceInput = () => {
     try {
@@ -1560,42 +2126,43 @@ export default function App() {
                         <a
                           key={bIdx}
                           href={btn.href}
-                          target={btn.href.startsWith('tel:') ? undefined : '_blank'}
-                          rel={btn.href.startsWith('tel:') ? undefined : 'noopener noreferrer'}
+                          target={String(btn.href || '').startsWith('tel:') ? undefined : '_blank'}
+                          rel={String(btn.href || '').startsWith('tel:') ? undefined : 'noopener noreferrer'}
                           onClick={() => trackClick('social_link', btn.label, btn.href)}
-                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-neutral-50 hover:bg-neutral-100 text-neutral-800 border border-neutral-200/80 text-xs font-medium no-underline transition-all active:scale-95"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium transition-colors"
                         >
                           <ActionChipIcon type={btn.type} />
                           <span>{btn.label}</span>
-                          <svg className="w-3 h-3 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 17L17 7M17 7H8M17 7V16" />
-                          </svg>
                         </a>
                       ))}
                     </div>
                   )}
 
                   {!isMsgStreaming && Array.isArray(msg.recommendedProjects) && msg.recommendedProjects.length > 0 && (
-                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="pt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {msg.recommendedProjects.map((proj) => (
                         <div
                           key={proj.id || proj.name}
-                          className="flex flex-col justify-between p-4 rounded-2xl bg-[#F9FAFB] border border-neutral-200/80 space-y-3"
+                          className="p-3 rounded-2xl bg-neutral-50 border border-neutral-200/90 space-y-2 flex flex-col justify-between"
                         >
-                          <div className="space-y-1.5">
+                          <div className="space-y-1">
                             <div className="flex items-center justify-between gap-2">
-                              <h3 className="font-semibold text-sm text-neutral-900 truncate">{proj.name}</h3>
-                              {proj.stars > 0 && (
-                                <span className="text-[11px] text-neutral-500 font-medium">★ {proj.stars}</span>
+                              <h4 className="text-xs font-semibold text-neutral-900 truncate">{proj.name}</h4>
+                              {Number(proj.stars) > 0 && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 font-medium flex-shrink-0">
+                                  ★ {proj.stars}
+                                </span>
                               )}
                             </div>
-                            <p className="text-xs text-neutral-600 line-clamp-2 leading-relaxed">{proj.description}</p>
+                            <p className="text-[11.5px] text-neutral-600 leading-relaxed line-clamp-2">
+                              {proj.description}
+                            </p>
                             {Array.isArray(proj.tags) && proj.tags.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 pt-1">
+                              <div className="flex flex-wrap gap-1 pt-0.5">
                                 {proj.tags.map((tag, tIdx) => (
                                   <span
                                     key={tIdx}
-                                    className="px-2 py-0.5 rounded-full bg-neutral-200/70 text-neutral-700 text-[11px] font-medium"
+                                    className="px-2 py-0.5 rounded-full bg-white border border-neutral-200 text-[10px] text-neutral-600"
                                   >
                                     {tag}
                                   </span>
@@ -1603,7 +2170,6 @@ export default function App() {
                               </div>
                             )}
                           </div>
-
                           <div className="flex items-center gap-2 pt-1">
                             {proj.githubUrl && (
                               <a
@@ -1611,10 +2177,9 @@ export default function App() {
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 onClick={() => trackClick('project_github', `${proj.name} (GitHub)`, proj.githubUrl)}
-                                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-full bg-white hover:bg-neutral-100 border border-neutral-300 text-neutral-900 text-xs font-medium no-underline transition-colors"
+                                className="flex-1 text-center py-1.5 rounded-xl bg-white hover:bg-neutral-100 border border-neutral-200 text-[11px] font-medium text-neutral-800 transition-colors"
                               >
-                                <ActionChipIcon type="GITHUB" />
-                                <span>GitHub</span>
+                                GitHub ↗
                               </a>
                             )}
                             {proj.liveUrl && (
@@ -1622,11 +2187,10 @@ export default function App() {
                                 href={proj.liveUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                onClick={() => trackClick('project_demo', `${proj.name} (Live)`, proj.liveUrl)}
-                                className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-3 rounded-full bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium no-underline transition-colors"
+                                onClick={() => trackClick('project_live', `${proj.name} (Live)`, proj.liveUrl)}
+                                className="flex-1 text-center py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-[11px] font-medium text-white transition-colors"
                               >
-                                <span>Live Demo</span>
-                                <span>↗</span>
+                                Live Demo ↗
                               </a>
                             )}
                           </div>
@@ -1641,7 +2205,7 @@ export default function App() {
         })}
 
         {isLoading && (
-          <div className="w-full flex justify-start">
+          <div className="flex justify-start">
             <div className="flex items-center gap-1 py-2 px-1">
               <span className="w-1.5 h-1.5 rounded-full bg-neutral-400 animate-bounce" />
               <span
@@ -1655,10 +2219,105 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {!isBusy && !isLiveCallActive && chips.length > 0 && messages.length <= 2 && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {chips.map((chip, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => sendMessage(chip)}
+                className="px-3.5 py-2 rounded-2xl bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium transition-colors text-left"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div ref={messagesEndRef} />
       </main>
 
-      <footer className="flex-none px-3 sm:px-4 pt-2 pb-4 bg-white max-w-3xl w-full mx-auto">
+      <footer className="flex-none px-3 sm:px-4 pt-2 pb-4 bg-white max-w-3xl w-full mx-auto space-y-2">
+        {isLiveCallActive && (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-neutral-900 text-white shadow-lg">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                  isLiveMuted
+                    ? 'bg-neutral-400'
+                    : liveCallPhase === 'listening'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : liveCallPhase === 'thinking'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-sky-400 animate-ping'
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">
+                  {isLiveMuted
+                    ? 'Mic Muted'
+                    : liveCallPhase === 'listening'
+                    ? 'Live • Listening...'
+                    : liveCallPhase === 'thinking'
+                    ? 'Live • Thinking...'
+                    : `Live • Speaking (${activeVoiceObj.label})`}
+                </div>
+                {liveInterimText && !isLiveMuted && (
+                  <div className="text-[11px] text-neutral-300 truncate">{liveInterimText}</div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {liveCallPhase === 'speaking' && (
+                <button
+                  type="button"
+                  onClick={handleManualInterrupt}
+                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-medium transition-colors"
+                >
+                  Interrupt
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleLiveMute}
+                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                  isLiveMuted ? 'bg-amber-500 text-neutral-950' : 'bg-white/15 hover:bg-white/25 text-white'
+                }`}
+                title={isLiveMuted ? 'Unmute Mic' : 'Mute Mic'}
+                aria-label={isLiveMuted ? 'Unmute Mic' : 'Mute Mic'}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  {isLiveMuted ? (
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"
+                    />
+                  ) : (
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
+                    />
+                  )}
+                </svg>
+              </button>
+              <button
+                type="button"
+                onClick={stopLiveCall}
+                className="px-3 h-8 rounded-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors"
+                title="End Live Call"
+              >
+                End
+              </button>
+            </div>
+          </div>
+        )}
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1690,7 +2349,9 @@ export default function App() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder={
-              isListening
+              isLiveCallActive
+                ? 'Live Call active — speak anytime...'
+                : isListening
                 ? 'Listening...'
                 : isBusy
                 ? 'Type your next question while waiting...'
@@ -1699,6 +2360,27 @@ export default function App() {
             className="flex-1 bg-transparent py-1.5 px-1 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none border-0"
             autoComplete="off"
           />
+
+          <button
+            type="button"
+            onClick={() => (isLiveCallActive ? stopLiveCall() : startLiveCall())}
+            className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 transition-all cursor-pointer active:scale-95 ${
+              isLiveCallActive
+                ? 'bg-red-600 text-white animate-pulse'
+                : 'bg-white text-neutral-700 hover:bg-neutral-200/80 border border-neutral-200/90'
+            }`}
+            aria-label={isLiveCallActive ? 'End Live Call' : 'Start Live Voice Call'}
+            title={isLiveCallActive ? 'End Live Call' : 'Start Live Voice Call'}
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2.1"
+                d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4"
+              />
+            </svg>
+          </button>
 
           {isBusy ? (
             <button
