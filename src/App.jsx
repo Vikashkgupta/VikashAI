@@ -4,8 +4,227 @@ import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
 const CHAT_API = '/.netlify/functions/personalChat';
 const TTS_API = '/.netlify/functions/tts';
 const ADMIN_API = '/.netlify/functions/adminDashboard';
+const LINK_PREVIEW_API = '/.netlify/functions/linkPreview';
 const VIKASH_AVATAR_URL = 'https://github.com/Vikashkgupta.png';
 const FALLBACK_WELCOME = 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?';
+
+const linkPreviewMemoryCache = new Map();
+
+function extractPreviewableUrls(text, recommendedProjects = [], richPreviews = []) {
+  const raw = String(text || '');
+  const found = [];
+  const seen = new Set();
+
+  // Skip URLs already shown inside GitHub / Live Demo Project Cards
+  const projectUrlSet = new Set();
+  for (const p of Array.isArray(recommendedProjects) ? recommendedProjects : []) {
+    if (p?.githubUrl) projectUrlSet.add(String(p.githubUrl).trim().replace(/\/+$/, '').toLowerCase());
+    if (p?.liveUrl) projectUrlSet.add(String(p.liveUrl).trim().replace(/\/+$/, '').toLowerCase());
+  }
+
+  const pushIfValid = (rawUrl) => {
+    const cleaned = String(rawUrl || '').trim().replace(/[.,!?;:)\]]+$/, '');
+    if (!cleaned) return;
+    const href = /^www\./i.test(cleaned) ? `https://${cleaned}` : cleaned;
+    try {
+      const u = new URL(href);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+      const host = u.hostname.replace(/^www\./, '').toLowerCase();
+      // Skip WhatsApp direct chat links (already have dedicated buttons/cards)
+      if (host === 'wa.me' || host === 'api.whatsapp.com') return;
+      const norm = u.href.replace(/\/+$/, '').toLowerCase();
+      if (seen.has(norm) || projectUrlSet.has(norm)) return;
+      seen.add(norm);
+      found.push(u.href);
+    } catch {}
+  };
+
+  // First include any server-verified rich previews (e.g. IG/FB posts with real thumbnails)
+  for (const rp of Array.isArray(richPreviews) ? richPreviews : []) {
+    if (rp?.url) pushIfValid(rp.url);
+  }
+
+  // Extract Markdown links [label](https://...)
+  const mdRegex = /\[[^\]]+\]\(((?:https?:\/\/|www\.)[^)\s]+)\)/gi;
+  let m;
+  while ((m = mdRegex.exec(raw)) !== null) {
+    pushIfValid(m[1]);
+  }
+
+  // Extract bare URLs
+  const bareRegex = /\b((?:https?:\/\/|www\.)[^\s<>"'()]+)/gi;
+  while ((m = bareRegex.exec(raw)) !== null) {
+    pushIfValid(m[1]);
+  }
+
+  // Strictly cap at 2 previews per message so the chat never feels cluttered
+  return found.slice(0, 2);
+}
+
+function LinkPreviewCard({ preview, onLinkClick }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const [iconFailed, setIconFailed] = useState(false);
+
+  const hasThumb = Boolean(preview?.image) && !imgFailed;
+  const isVideo = preview?.kind === 'youtube';
+
+  return (
+    <a
+      href={preview.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={() => onLinkClick?.(preview.title || preview.domain, preview.url)}
+      className="group flex items-center gap-3 p-2.5 rounded-2xl bg-neutral-50 hover:bg-neutral-100/90 border border-neutral-200/90 transition-all max-w-sm overflow-hidden"
+    >
+      {hasThumb ? (
+        <div className="relative w-16 h-14 rounded-xl overflow-hidden bg-neutral-200 flex-shrink-0">
+          <img
+            src={preview.image}
+            alt={preview.title || preview.domain}
+            loading="lazy"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+          />
+          {isVideo && (
+            <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+              <span className="w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center shadow">
+                <svg className="w-3 h-3 ml-0.5" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              </span>
+            </span>
+          )}
+        </div>
+      ) : (
+        <div className="w-11 h-11 rounded-xl bg-white border border-neutral-200/90 flex items-center justify-center flex-shrink-0 overflow-hidden shadow-2xs">
+          {preview.favicon && !iconFailed ? (
+            <img
+              src={preview.favicon}
+              alt={preview.domain}
+              loading="lazy"
+              onError={() => setIconFailed(true)}
+              className="w-6 h-6 object-contain"
+            />
+          ) : (
+            <svg className="w-5 h-5 text-neutral-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.8"
+                d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
+              />
+            </svg>
+          )}
+        </div>
+      )}
+
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex items-center gap-1.5 text-[10.5px] text-neutral-500">
+          {hasThumb && preview.favicon && !iconFailed && (
+            <img
+              src={preview.favicon}
+              alt=""
+              onError={() => setIconFailed(true)}
+              className="w-3.5 h-3.5 rounded-sm object-contain flex-shrink-0"
+            />
+          )}
+          <span className="truncate font-medium">{preview.domain}</span>
+          <span className="text-neutral-300">↗</span>
+        </div>
+        <div className="text-xs font-semibold text-neutral-900 truncate leading-snug">
+          {preview.title || preview.domain}
+        </div>
+        {preview.subtitle && (
+          <div className="text-[11px] text-neutral-500 truncate leading-snug">
+            {preview.subtitle}
+          </div>
+        )}
+      </div>
+    </a>
+  );
+}
+
+function LinkPreviewList({ text, richPreviews = [], recommendedProjects = [], onLinkClick }) {
+  const urls = extractPreviewableUrls(text, recommendedProjects, richPreviews);
+  const [items, setItems] = useState([]);
+
+  const urlsKey = urls.join('|');
+  const richKey = (Array.isArray(richPreviews) ? richPreviews : []).map((r) => r?.url).join('|');
+
+  useEffect(() => {
+    if (urls.length === 0) {
+      setItems([]);
+      return;
+    }
+
+    let cancelled = false;
+    const richMap = new Map();
+    for (const rp of Array.isArray(richPreviews) ? richPreviews : []) {
+      if (rp?.url) {
+        richMap.set(String(rp.url).replace(/\/+$/, '').toLowerCase(), rp);
+      }
+    }
+
+    const loadAll = async () => {
+      const results = await Promise.all(
+        urls.map(async (url) => {
+          const norm = url.replace(/\/+$/, '').toLowerCase();
+          if (richMap.has(norm)) return richMap.get(norm);
+          if (linkPreviewMemoryCache.has(norm)) return linkPreviewMemoryCache.get(norm);
+
+          let fallbackDomain = '';
+          try {
+            fallbackDomain = new URL(url).hostname.replace(/^www\./, '');
+          } catch {}
+
+          try {
+            const res = await fetch(`${LINK_PREVIEW_API}?url=${encodeURIComponent(url)}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.ok) {
+                linkPreviewMemoryCache.set(norm, data);
+                return data;
+              }
+            }
+          } catch {}
+
+          const fallback = {
+            url,
+            domain: fallbackDomain || url,
+            title: fallbackDomain || url,
+            subtitle: url,
+            image: '',
+            favicon: fallbackDomain
+              ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(fallbackDomain)}&sz=64`
+              : '',
+            kind: 'website'
+          };
+          linkPreviewMemoryCache.set(norm, fallback);
+          return fallback;
+        })
+      );
+
+      if (!cancelled) {
+        setItems(results.filter(Boolean));
+      }
+    };
+
+    loadAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [urlsKey, richKey]);
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="pt-1 flex flex-wrap gap-2">
+      {items.map((item) => (
+        <LinkPreviewCard key={item.url} preview={item} onLinkClick={onLinkClick} />
+      ))}
+    </div>
+  );
+}
 
 const INITIAL_CHIPS = [
   'Projects',
@@ -1363,6 +1582,7 @@ export default function App() {
           text: '',
           recommendedProjects: [],
           actionButtons: [],
+          richPreviews: [],
           showLeadCard: false,
           whatsappNumber: '919931890824',
           isError: false,
@@ -1506,6 +1726,7 @@ export default function App() {
                     ? donePayload.recommendedProjects
                     : [],
                   actionButtons: Array.isArray(donePayload?.actionButtons) ? donePayload.actionButtons : [],
+                  richPreviews: Array.isArray(donePayload?.richPreviews) ? donePayload.richPreviews : [],
                   showLeadCard: Boolean(donePayload?.showLeadCard),
                   whatsappNumber: donePayload?.whatsappNumber || '919931890824',
                   isStreaming: false
@@ -2345,6 +2566,15 @@ export default function App() {
                       whatsappNumber={msg.whatsappNumber}
                       defaultName={visitorName}
                       onSubmitted={(url, purpose) => trackClick('lead_whatsapp', `Lead: ${purpose}`, url)}
+                    />
+                  )}
+
+                  {!isMsgStreaming && (
+                    <LinkPreviewList
+                      text={msg.text}
+                      richPreviews={msg.richPreviews}
+                      recommendedProjects={msg.recommendedProjects}
+                      onLinkClick={(label, url) => trackClick('link_preview', label, url)}
                     />
                   )}
 

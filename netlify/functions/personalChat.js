@@ -395,7 +395,7 @@ async function fetchInstagramData() {
 
   try {
     const profileUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}?fields=username,name,biography,followers_count,follows_count,media_count&access_token=${encodeURIComponent(token)}`;
-    const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,permalink,timestamp,like_count,comments_count&limit=8&access_token=${encodeURIComponent(token)}`;
+    const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=8&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, mRes] = await Promise.all([
       fetchWithTimeout(profileUrl, {}, 2500),
@@ -420,7 +420,8 @@ async function fetchInstagramData() {
             likes: p.like_count ?? 0,
             comments: p.comments_count ?? 0,
             timestamp: p.timestamp || '',
-            permalink: p.permalink || ''
+            permalink: p.permalink || '',
+            image: p.thumbnail_url || p.media_url || ''
           }))
         : []
     };
@@ -443,7 +444,7 @@ async function fetchFacebookData() {
 
   try {
     const profileUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=id,name,about,category,fan_count,followers_count,link&access_token=${encodeURIComponent(token)}`;
-    const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,created_time,permalink_url,likes.summary(true),comments.summary(true)&limit=8&access_token=${encodeURIComponent(token)}`;
+    const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,likes.summary(true),comments.summary(true)&limit=8&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, postsRes] = await Promise.all([
       fetchWithTimeout(profileUrl, {}, 2500),
@@ -468,7 +469,8 @@ async function fetchFacebookData() {
             likes: p?.likes?.summary?.total_count ?? 0,
             comments: p?.comments?.summary?.total_count ?? 0,
             createdTime: p.created_time || '',
-            permalink: p.permalink_url || ''
+            permalink: p.permalink_url || '',
+            image: p.full_picture || ''
           }))
         : []
     };
@@ -938,6 +940,54 @@ function selectRelevantProjects(message, ghData, intent) {
   return (filtered.length > 0 ? filtered : ghData.repos).slice(0, 4);
 }
 
+function buildRichPreviewsForReply(replyText, igData, fbData) {
+  const reply = String(replyText || '');
+  const previews = [];
+  const seen = new Set();
+
+  const normalizeForMatch = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+
+  if (igData?.posts?.length) {
+    for (const p of igData.posts) {
+      if (!p.permalink) continue;
+      const norm = normalizeForMatch(p.permalink);
+      if (reply.toLowerCase().includes(norm) && !seen.has(norm)) {
+        seen.add(norm);
+        previews.push({
+          url: p.permalink,
+          domain: 'instagram.com',
+          title: p.caption ? p.caption.slice(0, 75) : `Instagram ${p.type === 'VIDEO' ? 'Reel' : 'Post'} (@${igData.username})`,
+          subtitle: `♥ ${p.likes} Likes • 💬 ${p.comments} Comments`,
+          image: p.image || '',
+          favicon: 'https://www.google.com/s2/favicons?domain=instagram.com&sz=64',
+          kind: 'instagram'
+        });
+      }
+    }
+  }
+
+  if (fbData?.posts?.length) {
+    for (const p of fbData.posts) {
+      if (!p.permalink) continue;
+      const norm = normalizeForMatch(p.permalink);
+      if (reply.toLowerCase().includes(norm) && !seen.has(norm)) {
+        seen.add(norm);
+        previews.push({
+          url: p.permalink,
+          domain: 'facebook.com',
+          title: p.text ? p.text.slice(0, 75) : `${fbData.name} — Facebook Post`,
+          subtitle: `👍 ${p.likes} Likes • 💬 ${p.comments} Comments`,
+          image: p.image || '',
+          favicon: 'https://www.google.com/s2/favicons?domain=facebook.com&sz=64',
+          kind: 'facebook'
+        });
+      }
+    }
+  }
+
+  return previews.slice(0, 2);
+}
+
 function buildGracefulOfflineReply(message) {
   const m = String(message || '').trim().toLowerCase();
   if (/^(hi+|hello+|hey+|namaste|hlo+)[\s!?.]*$/i.test(m)) {
@@ -1294,6 +1344,7 @@ export default async (req) => {
           userMsg: userMessage,
           botReply: finalRescueText
         });
+        const richPreviews = !isLiveCall ? buildRichPreviewsForReply(finalRescueText, igData, fbData) : [];
 
         const encoder = new TextEncoder();
         const fallbackStream = new ReadableStream({
@@ -1310,6 +1361,7 @@ export default async (req) => {
                   detectedVisitorName: effectiveVisitorName,
                   recommendedProjects,
                   actionButtons,
+                  richPreviews,
                   showLeadCard,
                   whatsappNumber: socialLinks.whatsappNumber,
                   supabaseStatus,
@@ -1440,6 +1492,8 @@ export default async (req) => {
             }
           }
 
+          const richPreviews = !isLiveCall ? buildRichPreviewsForReply(fullReply, igData, fbData) : [];
+
           sendEvent({
             type: 'done',
             isError: false,
@@ -1450,6 +1504,7 @@ export default async (req) => {
             detectedVisitorName: effectiveVisitorName,
             recommendedProjects,
             actionButtons,
+            richPreviews,
             showLeadCard,
             whatsappNumber: socialLinks.whatsappNumber,
             quickFollowUps
