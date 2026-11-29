@@ -50,7 +50,7 @@ function getDetectedChatMode() {
   return 'default';
 }
 
-function splitTextIntoSpeechChunks(text, maxLen = 230) {
+function splitTextIntoSpeechChunks(text, maxLen = 165, firstChunkMax = 105) {
   const sentences = String(text || '')
     .split(/(?<=[।.!?])\s+/)
     .map((s) => s.trim())
@@ -59,16 +59,21 @@ function splitTextIntoSpeechChunks(text, maxLen = 230) {
   const chunks = [];
   let current = '';
 
+  const getCurrentLimit = () => (chunks.length === 0 ? firstChunkMax : maxLen);
+
   for (const s of sentences) {
-    if ((current + ' ' + s).trim().length <= maxLen) {
+    const limit = getCurrentLimit();
+    if ((current + ' ' + s).trim().length <= limit) {
       current = (current + ' ' + s).trim();
     } else {
       if (current) chunks.push(current);
-      if (s.length > maxLen) {
+      const nextLimit = getCurrentLimit();
+      if (s.length > nextLimit) {
         const words = s.split(/\s+/);
         let part = '';
         for (const w of words) {
-          if ((part + ' ' + w).trim().length <= maxLen) {
+          const wordLimit = getCurrentLimit();
+          if ((part + ' ' + w).trim().length <= wordLimit) {
             part = (part + ' ' + w).trim();
           } else {
             if (part) chunks.push(part);
@@ -746,6 +751,7 @@ export default function App() {
   const [adminTab, setAdminTab] = useState('analytics');
   const [adminSearch, setAdminSearch] = useState('');
   const [expandedSessionId, setExpandedSessionId] = useState(null);
+  const adminChatScrollRef = useRef(null);
 
   const [noteCategory, setNoteCategory] = useState('Project / Update');
   const [noteDraft, setNoteDraft] = useState('');
@@ -804,6 +810,17 @@ export default function App() {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isLoading]);
+
+  useEffect(() => {
+    if (!expandedSessionId || !adminAuthorized || adminTab !== 'analytics') return;
+    const rafId = requestAnimationFrame(() => {
+      const el = adminChatScrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [expandedSessionId, adminAuthorized, adminTab, adminData]);
 
   const trackClick = (eventType, label, targetUrl) => {
     fetch(ADMIN_API, {
@@ -1044,7 +1061,7 @@ export default function App() {
     if (cached) return cached;
 
     const localCtrl = new AbortController();
-    const timer = setTimeout(() => localCtrl.abort(), isLive ? 8000 : 11500);
+    const timer = setTimeout(() => localCtrl.abort(), isLive ? 11000 : 16500);
     const onOuterAbort = () => localCtrl.abort();
     if (signal) signal.addEventListener('abort', onOuterAbort, { once: true });
 
@@ -1218,7 +1235,7 @@ export default function App() {
     const clean = cleanTextForSpeech(text);
     if (!clean) return;
 
-    const chunks = splitTextIntoSpeechChunks(clean, 230);
+    const chunks = splitTextIntoSpeechChunks(clean, 165, 105);
     if (chunks.length === 0) return;
 
     const playToken = ttsPlayTokenRef.current;
@@ -1710,7 +1727,7 @@ export default function App() {
         if (liveSilenceTimerRef.current) {
           clearTimeout(liveSilenceTimerRef.current);
         }
-        // 0.85 सेकंड बोलना रुकते ही तुरंत AI को भेज देगा (Fast Call Mode)
+        // 0.75 सेकंड बोलना रुकते ही तुरंत AI को भेज देगा (Fast Call Mode)
         liveSilenceTimerRef.current = setTimeout(() => {
           const promptToSend = liveBufferTextRef.current.trim();
           if (
@@ -1721,7 +1738,7 @@ export default function App() {
           ) {
             handleLiveCallTurn(promptToSend);
           }
-        }, 850);
+        }, 750);
       };
 
       recognition.onerror = (event) => {
@@ -1770,6 +1787,9 @@ export default function App() {
 
     stopAllAudio();
     handleStopGenerating();
+
+    // 👉 Zero Cold-Start: Live Call शुरू होते ही बैकग्राउंड में TTS सर्वर गरम कर दें
+    fetch(`${TTS_API}?ping=1`).catch(() => {});
 
     liveCallActiveRef.current = true;
     isLiveMutedRef.current = false;
@@ -1892,14 +1912,14 @@ export default function App() {
   const handleSecretLogoTap = () => {
     tapCountRef.current += 1;
     if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
-    if (tapCountRef.current >= 5) {
+    if (tapCountRef.current >= 10) {
       tapCountRef.current = 0;
       setShowAdminModal(true);
       return;
     }
     tapTimerRef.current = setTimeout(() => {
       tapCountRef.current = 0;
-    }, 2500);
+    }, 3500);
   };
 
   const fetchAdminStats = async (pwd = adminPassword) => {
@@ -2058,6 +2078,9 @@ export default function App() {
     const inMsgs = (s.conversation || []).some((m) => String(m.text || '').toLowerCase().includes(q));
     return inMeta || inMsgs;
   });
+
+  const selectedAdminSession =
+    filteredAdminSessions.find((s) => s.sessionId === expandedSessionId) || null;
 
   return (
     <div className="fixed inset-0 bg-white flex flex-col h-[100dvh] w-screen overflow-hidden text-neutral-900 font-sans">
@@ -2696,7 +2719,7 @@ export default function App() {
             onClick={() => (isLiveCallActive ? stopLiveCall() : startLiveCall())}
             className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 transition-all cursor-pointer active:scale-95 ${
               isLiveCallActive
-                ? 'bg-red-600 text-white animate-pulse'
+                ? 'bg-neutral-900 text-white animate-pulse'
                 : 'bg-white text-neutral-700 hover:bg-neutral-200/80 border border-neutral-200/90'
             }`}
             aria-label={isLiveCallActive ? 'End Live Call' : 'Start Live Voice Call'}
@@ -2745,375 +2768,494 @@ export default function App() {
       </footer>
 
       {showAdminModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-5">
-          <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-neutral-200 max-h-[90dvh] flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-neutral-100">
-              <div>
-                <h2 className="font-semibold text-neutral-900 text-sm">Vikash AI — Private Admin Dashboard</h2>
-                <p className="text-[11px] text-neutral-400">
-                  {adminAuthorized ? 'Monitor visitor chats & teach Vikash AI live updates' : 'Password Protected'}
+        <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full h-[100dvh] sm:h-[92dvh] sm:max-w-6xl sm:rounded-3xl shadow-2xl border border-neutral-200 flex flex-col overflow-hidden">
+            {/* Spacious Header */}
+            <div className="flex-none flex items-center justify-between gap-4 px-5 sm:px-7 py-4 border-b border-neutral-200/80 bg-white">
+              <div className="min-w-0">
+                <h2 className="font-semibold text-neutral-900 text-base sm:text-lg tracking-tight truncate">
+                  Vikash AI — Admin Dashboard
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {adminAuthorized
+                    ? 'Monitor visitor conversations, analytics & live AI memory'
+                    : 'Enter admin password to unlock'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowAdminModal(false)}
-                className="text-neutral-400 hover:text-neutral-800 text-xl font-bold leading-none"
-              >
-                &times;
-              </button>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {adminAuthorized && (
+                  <button
+                    type="button"
+                    onClick={() => fetchAdminStats()}
+                    disabled={adminLoading}
+                    className="px-3.5 py-2 rounded-xl bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium transition-colors disabled:opacity-50"
+                  >
+                    {adminLoading ? 'Refreshing...' : 'Refresh'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAdminModal(false)}
+                  aria-label="Close Admin Dashboard"
+                  className="w-9 h-9 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-600 hover:text-neutral-900 flex items-center justify-center text-xl font-medium transition-colors"
+                >
+                  &times;
+                </button>
+              </div>
             </div>
 
+            {/* Clean Navigation Tabs */}
             {adminAuthorized && (
-              <div className="flex border-b border-neutral-100 px-5 pt-2 gap-2 bg-neutral-50/60">
+              <div className="flex-none flex items-center gap-2 px-5 sm:px-7 pt-2.5 border-b border-neutral-200/80 bg-neutral-50/70">
                 <button
                   type="button"
                   onClick={() => setAdminTab('analytics')}
-                  className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors ${
+                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
                     adminTab === 'analytics'
                       ? 'border-neutral-900 text-neutral-900'
                       : 'border-transparent text-neutral-500 hover:text-neutral-800'
                   }`}
                 >
-                  📊 Visitor Chats & Analytics
+                  Visitor Chats & Analytics
                 </button>
                 <button
                   type="button"
                   onClick={() => setAdminTab('knowledge')}
-                  className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors ${
+                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold border-b-2 transition-colors ${
                     adminTab === 'knowledge'
                       ? 'border-neutral-900 text-neutral-900'
                       : 'border-transparent text-neutral-500 hover:text-neutral-800'
                   }`}
                 >
-                  🧠 My Knowledge ({(adminData?.customNotes || []).length})
+                  AI Memory ({(adminData?.customNotes || []).length})
                 </button>
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            {/* Main Workspace */}
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-neutral-50/40">
               {!adminAuthorized ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    fetchAdminStats();
-                  }}
-                  className="max-w-xs mx-auto py-8 space-y-3 text-center"
-                >
-                  <p className="text-xs text-neutral-500">Netlify में सेट किया गया Admin Password डालें:</p>
-                  <input
-                    type="password"
-                    value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
-                    placeholder="Admin Password"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-100 text-sm text-neutral-900 focus:outline-none"
-                    autoFocus
-                  />
-                  {adminError && <p className="text-xs text-red-500 font-medium">{adminError}</p>}
-                  <button
-                    type="submit"
-                    disabled={adminLoading || !adminPassword.trim()}
-                    className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold disabled:opacity-50"
-                  >
-                    {adminLoading ? 'Checking...' : 'Unlock Dashboard'}
-                  </button>
-                </form>
-              ) : adminTab === 'knowledge' ? (
-                <div className="space-y-4">
+                <div className="flex-1 flex items-center justify-center p-6">
                   <form
-                    onSubmit={handleSaveNoteToSupabase}
-                    className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200/80 space-y-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      fetchAdminStats();
+                    }}
+                    className="w-full max-w-sm bg-white p-7 rounded-2xl border border-neutral-200/90 shadow-sm space-y-4 text-center"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-neutral-900">
-                        {editingNoteId ? '✏️ Edit Saved Note' : '➕ Add New Info to Vikash AI (Supabase)'}
-                      </span>
-                      <select
-                        value={noteCategory}
-                        onChange={(e) => setNoteCategory(e.target.value)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-neutral-200 text-[11px] font-medium text-neutral-800 focus:outline-none"
-                      >
-                        <option value="Project / Update">Project / Update</option>
-                        <option value="Achievement / Award">Achievement / Award</option>
-                        <option value="Skill / Tech">Skill / Tech</option>
-                        <option value="Education / College">Education / College</option>
-                        <option value="Personal / Contact">Personal / Contact</option>
-                      </select>
+                    <div className="space-y-1">
+                      <h3 className="text-base font-semibold text-neutral-900">Admin Verification</h3>
+                      <p className="text-xs text-neutral-500">Enter your Netlify Admin Password to continue</p>
                     </div>
-
-                    <textarea
-                      rows={4}
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder={
-                        isNoteListening
-                          ? 'बोलिए... टेक्स्ट यहाँ दिखेगा, ऑटो-सेव नहीं होगा...'
-                          : 'यहाँ लिखें या नीचे "Speak" दबाकर बोलें — बोलने के बाद आप स्पेलिंग सुधार कर Save दबा सकते हैं...'
-                      }
-                      className="w-full p-3 rounded-xl bg-white border border-neutral-200 text-xs text-neutral-900 leading-relaxed focus:outline-none focus:border-neutral-400"
+                    <input
+                      type="password"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder="Admin Password"
+                      className="w-full px-4 py-3 rounded-xl bg-neutral-100 text-sm text-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
+                      autoFocus
                     />
-
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={handleDictateNote}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
-                          isNoteListening
-                            ? 'bg-red-600 text-white animate-pulse'
-                            : 'bg-white hover:bg-neutral-100 text-neutral-800 border border-neutral-200'
-                        }`}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                            d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
-                          />
-                        </svg>
-                        <span>{isNoteListening ? 'Listening...' : 'Speak (Voice Type)'}</span>
-                      </button>
-
-                      <div className="flex items-center gap-2">
-                        {editingNoteId && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingNoteId(null);
-                              setNoteDraft('');
-                            }}
-                            className="px-3 py-2 rounded-xl bg-neutral-200 text-neutral-700 text-xs font-medium"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                        <button
-                          type="submit"
-                          disabled={!noteDraft.trim() || isSavingNote}
-                          className="px-4 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold disabled:opacity-40 transition-colors"
+                    {adminError && <p className="text-xs text-red-500 font-medium">{adminError}</p>}
+                    <button
+                      type="submit"
+                      disabled={adminLoading || !adminPassword.trim()}
+                      className="w-full py-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-sm font-semibold disabled:opacity-50 transition-colors"
+                    >
+                      {adminLoading ? 'Checking...' : 'Unlock Dashboard'}
+                    </button>
+                  </form>
+                </div>
+              ) : adminTab === 'knowledge' ? (
+                <div className="flex-1 overflow-y-auto p-5 sm:p-7">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 max-w-6xl mx-auto">
+                    {/* Left: Add / Edit Knowledge Form */}
+                    <form
+                      onSubmit={handleSaveNoteToSupabase}
+                      className="lg:col-span-5 p-5 sm:p-6 rounded-2xl bg-white border border-neutral-200/90 shadow-sm space-y-4 h-fit"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-neutral-900">
+                          {editingNoteId ? 'Edit Saved Note' : 'Add Live Update to AI'}
+                        </span>
+                        <select
+                          value={noteCategory}
+                          onChange={(e) => setNoteCategory(e.target.value)}
+                          className="px-3 py-1.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-medium text-neutral-800 focus:outline-none"
                         >
-                          {isSavingNote ? 'Saving...' : editingNoteId ? 'Update Note' : 'Save to AI Memory'}
+                          <option value="Project / Update">Project / Update</option>
+                          <option value="Achievement / Award">Achievement / Award</option>
+                          <option value="Skill / Tech">Skill / Tech</option>
+                          <option value="Education / College">Education / College</option>
+                          <option value="Personal / Contact">Personal / Contact</option>
+                        </select>
+                      </div>
+
+                      <textarea
+                        rows={6}
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        placeholder={
+                          isNoteListening
+                            ? 'Listening... text will appear here before saving...'
+                            : 'Type or dictate a new update for Vikash AI...'
+                        }
+                        className="w-full p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 text-sm text-neutral-900 leading-relaxed focus:outline-none focus:bg-white focus:border-neutral-400 transition-colors"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleDictateNote}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                            isNoteListening
+                              ? 'bg-neutral-900 text-white animate-pulse'
+                              : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-800'
+                          }`}
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth="2"
+                              d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
+                            />
+                          </svg>
+                          <span>{isNoteListening ? 'Listening...' : 'Voice Type'}</span>
                         </button>
+
+                        <div className="flex items-center gap-2">
+                          {editingNoteId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNoteId(null);
+                                setNoteDraft('');
+                              }}
+                              className="px-3.5 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-medium"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            disabled={!noteDraft.trim() || isSavingNote}
+                            className="px-5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold disabled:opacity-40 transition-colors"
+                          >
+                            {isSavingNote ? 'Saving...' : editingNoteId ? 'Update Note' : 'Save Note'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+
+                    {/* Right: Saved Notes List */}
+                    <div className="lg:col-span-7 space-y-3.5">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-semibold text-neutral-800">
+                          Saved Live Knowledge ({(adminData?.customNotes || []).length})
+                        </h3>
+                      </div>
+                      {(adminData?.customNotes || []).length === 0 ? (
+                        <div className="p-10 rounded-2xl bg-white border border-neutral-200/80 text-center text-sm text-neutral-400">
+                          No custom notes saved yet. Add your first live update on the left.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {(adminData?.customNotes || []).map((n) => (
+                            <div
+                              key={n.id}
+                              className="p-4 sm:p-5 rounded-2xl bg-white border border-neutral-200/90 shadow-sm space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="px-2.5 py-1 rounded-full bg-neutral-100 text-neutral-700 text-[11px] font-semibold">
+                                  {n.category || 'General'}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingNoteId(n.id);
+                                      setNoteCategory(n.category || 'Project / Update');
+                                      setNoteDraft(n.note_text || '');
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-xs font-medium text-neutral-700"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteNote(n.id)}
+                                    className="px-3 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-medium text-red-600"
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-sm text-neutral-800 leading-relaxed whitespace-pre-wrap">
+                                {n.note_text}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-4 sm:p-6 gap-5">
+                  {/* Top Overview Strip (Hidden on mobile when reading a specific chat so chat gets full height) */}
+                  <div className={`${selectedAdminSession ? 'hidden lg:block' : 'block'} flex-none space-y-3.5`}>
+                    <div className="grid grid-cols-3 gap-3 sm:gap-4">
+                      <div className="p-4 rounded-2xl bg-white border border-neutral-200/90 shadow-sm">
+                        <div className="text-xs text-neutral-500 font-medium">Visitors</div>
+                        <div className="text-xl sm:text-2xl font-bold text-neutral-900 mt-1">
+                          {adminData?.stats?.totalSessions ?? 0}
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-2xl bg-white border border-neutral-200/90 shadow-sm">
+                        <div className="text-xs text-neutral-500 font-medium">Total Chats</div>
+                        <div className="text-xl sm:text-2xl font-bold text-neutral-900 mt-1">
+                          {adminData?.stats?.totalMessages ?? 0}
+                        </div>
+                      </div>
+                      <div className="p-4 rounded-2xl bg-white border border-neutral-200/90 shadow-sm">
+                        <div className="text-xs text-neutral-500 font-medium">Link Clicks</div>
+                        <div className="text-xl sm:text-2xl font-bold text-neutral-900 mt-1">
+                          {adminData?.stats?.totalClicks ?? 0}
+                        </div>
                       </div>
                     </div>
-                  </form>
 
-                  <div className="space-y-2">
-                    <h3 className="text-xs font-semibold text-neutral-700">
-                      Saved Live Knowledge Notes ({(adminData?.customNotes || []).length})
-                    </h3>
-                    {(adminData?.customNotes || []).length === 0 ? (
-                      <p className="text-xs text-neutral-400 py-4 text-center">
-                        अभी कोई नया नोट सेव नहीं है। ऊपर बोलकर या लिखकर अपना पहला नोट जोड़ें!
-                      </p>
-                    ) : (
-                      (adminData?.customNotes || []).map((n) => (
-                        <div
-                          key={n.id}
-                          className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/80 text-xs space-y-1.5"
+                    <div className="flex flex-wrap items-center gap-2">
+                      {Object.entries(adminData?.integrations || {}).map(([name, ok]) => (
+                        <span
+                          key={name}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                            ok
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                              : 'bg-red-50 text-red-600 border border-red-200/80'
+                          }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="px-2 py-0.5 rounded-full bg-neutral-200/80 text-neutral-800 text-[10px] font-semibold">
-                              {n.category || 'General'}
-                            </span>
-                            <div className="flex items-center gap-1.5">
+                          {ok ? '●' : '○'} {name.toUpperCase()}
+                        </span>
+                      ))}
+                      {(adminData?.stats?.topTopics || []).slice(0, 4).map((t, i) => (
+                        <span
+                          key={`tp-${i}`}
+                          className="px-2.5 py-1 rounded-full bg-white border border-neutral-200/90 text-[11px] text-neutral-700"
+                        >
+                          {t.topic}: <strong>{t.count}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Spacious Split-Pane Chat Monitor */}
+                  <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-5 overflow-hidden">
+                    {/* Left Column: Session List */}
+                    <div
+                      className={`${
+                        selectedAdminSession ? 'hidden lg:flex' : 'flex'
+                      } lg:col-span-5 flex-col min-h-0 bg-white rounded-2xl border border-neutral-200/90 shadow-sm overflow-hidden`}
+                    >
+                      <div className="flex-none p-4 border-b border-neutral-100 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-sm font-semibold text-neutral-900">
+                            Sessions ({filteredAdminSessions.length})
+                          </h3>
+                        </div>
+                        <input
+                          type="text"
+                          value={adminSearch}
+                          onChange={(e) => setAdminSearch(e.target.value)}
+                          placeholder="Search visitor, city, or message..."
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-neutral-100 text-xs sm:text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
+                        />
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+                        {filteredAdminSessions.length === 0 ? (
+                          <div className="py-12 text-center text-xs text-neutral-400">
+                            No matching sessions found.
+                          </div>
+                        ) : (
+                          filteredAdminSessions.map((s) => {
+                            const isSelected = expandedSessionId === s.sessionId;
+                            return (
+                              <div
+                                key={s.sessionId}
+                                onClick={() => setExpandedSessionId(s.sessionId)}
+                                className={`p-3.5 rounded-2xl border cursor-pointer transition-all space-y-1.5 ${
+                                  isSelected
+                                    ? 'bg-neutral-900 text-white border-neutral-900 shadow-sm'
+                                    : 'bg-neutral-50/80 hover:bg-neutral-100 text-neutral-900 border-neutral-200/80'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {s.isActiveNow && (
+                                      <span
+                                        className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0"
+                                        title="Active Now"
+                                      />
+                                    )}
+                                    <span className="font-semibold text-xs sm:text-sm truncate">
+                                      {s.visitorName && s.visitorName !== 'Visitor'
+                                        ? s.visitorName
+                                        : s.sessionId}
+                                    </span>
+                                  </div>
+                                  <span
+                                    className={`text-[11px] px-2 py-0.5 rounded-full flex-shrink-0 ${
+                                      isSelected
+                                        ? 'bg-white/15 text-neutral-100'
+                                        : 'bg-white border border-neutral-200 text-neutral-600'
+                                    }`}
+                                  >
+                                    {s.messageCount} msgs
+                                  </span>
+                                </div>
+
+                                <div
+                                  className={`text-[11px] truncate ${
+                                    isSelected ? 'text-neutral-300' : 'text-neutral-400'
+                                  }`}
+                                >
+                                  {s.deviceInfo || 'Unknown Device'} {s.city ? `• ${s.city}` : ''}
+                                </div>
+
+                                {s.lastUserMessage && (
+                                  <p
+                                    className={`text-xs line-clamp-2 leading-relaxed pt-0.5 ${
+                                      isSelected ? 'text-neutral-200' : 'text-neutral-700'
+                                    }`}
+                                  >
+                                    {s.lastUserMessage}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Right Column: Spacious Full-Height Chat Transcript Reader (Auto-Scrolls to Latest) */}
+                    <div
+                      className={`${
+                        selectedAdminSession ? 'flex' : 'hidden lg:flex'
+                      } lg:col-span-7 flex-col min-h-0 bg-white rounded-2xl border border-neutral-200/90 shadow-sm overflow-hidden`}
+                    >
+                      {!selectedAdminSession ? (
+                        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
+                          <div className="w-12 h-12 rounded-2xl bg-neutral-100 flex items-center justify-center text-neutral-400">
+                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="1.8"
+                                d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"
+                              />
+                            </svg>
+                          </div>
+                          <p className="text-sm font-medium text-neutral-700">Select a visitor session</p>
+                          <p className="text-xs text-neutral-400 max-w-xs">
+                            Click any session on the left to read the full conversation starting from the latest message.
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          {/* Selected Session Header */}
+                          <div className="flex-none flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-neutral-100 bg-neutral-50/70">
+                            <div className="flex items-center gap-2.5 min-w-0">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditingNoteId(n.id);
-                                  setNoteCategory(n.category || 'Project / Update');
-                                  setNoteDraft(n.note_text || '');
-                                }}
-                                className="px-2 py-0.5 rounded bg-white border border-neutral-200 text-[10px] text-neutral-700 hover:bg-neutral-100"
+                                onClick={() => setExpandedSessionId(null)}
+                                className="lg:hidden px-2.5 py-1.5 rounded-xl bg-white border border-neutral-200 text-xs font-medium text-neutral-700 flex-shrink-0"
                               >
-                                Edit
+                                &larr; Back
+                              </button>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm text-neutral-900 truncate">
+                                  {selectedAdminSession.visitorName &&
+                                  selectedAdminSession.visitorName !== 'Visitor'
+                                    ? `${selectedAdminSession.visitorName} (${selectedAdminSession.sessionId})`
+                                    : selectedAdminSession.sessionId}
+                                </div>
+                                <div className="text-[11px] text-neutral-500 truncate">
+                                  {selectedAdminSession.deviceInfo || 'Unknown Device'}
+                                  {selectedAdminSession.city ? ` • ${selectedAdminSession.city}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => handleCopyTranscript(selectedAdminSession, e)}
+                                className="px-3 py-1.5 rounded-xl bg-white hover:bg-neutral-100 border border-neutral-200 text-xs font-medium text-neutral-700"
+                              >
+                                Copy
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteNote(n.id)}
-                                className="px-2 py-0.5 rounded bg-white border border-red-200 text-[10px] text-red-600 hover:bg-red-50"
+                                onClick={(e) => handleDeleteSession(selectedAdminSession.sessionId, e)}
+                                className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-xs font-medium text-red-600"
                               >
                                 Delete
                               </button>
                             </div>
                           </div>
-                          <p className="text-neutral-800 leading-relaxed whitespace-pre-wrap">{n.note_text}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(adminData?.integrations || {}).map(([name, ok]) => (
-                      <span
-                        key={name}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
-                          ok
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-red-50 text-red-600 border border-red-200'
-                        }`}
-                      >
-                        {ok ? '●' : '○'} {name.toUpperCase()}
-                      </span>
-                    ))}
-                  </div>
 
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/70">
-                      <div className="text-[11px] text-neutral-500">Visitors</div>
-                      <div className="text-lg font-bold text-neutral-900">{adminData?.stats?.totalSessions ?? 0}</div>
-                    </div>
-                    <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/70">
-                      <div className="text-[11px] text-neutral-500">Total Chats</div>
-                      <div className="text-lg font-bold text-neutral-900">{adminData?.stats?.totalMessages ?? 0}</div>
-                    </div>
-                    <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/70">
-                      <div className="text-[11px] text-neutral-500">Link Clicks</div>
-                      <div className="text-lg font-bold text-neutral-900">{adminData?.stats?.totalClicks ?? 0}</div>
-                    </div>
-                  </div>
-
-                  {adminData?.stats?.topTopics?.length > 0 && (
-                    <div className="space-y-1.5">
-                      <h3 className="text-xs font-semibold text-neutral-700">Top Asked Topics</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {adminData.stats.topTopics.map((t, i) => (
-                          <span key={i} className="px-2.5 py-1 rounded-lg bg-neutral-100 text-xs text-neutral-800">
-                            {t.topic}: <strong>{t.count}</strong>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {adminData?.stats?.topClicks?.length > 0 && (
-                    <div className="space-y-1.5">
-                      <h3 className="text-xs font-semibold text-neutral-700">Top Clicked Projects & Links</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {adminData.stats.topClicks.map((c, i) => (
-                          <span key={i} className="px-2.5 py-1 rounded-lg bg-neutral-100 text-xs text-neutral-800">
-                            {c.label}: <strong>{c.count}</strong>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-neutral-700">
-                        Visitor Sessions ({filteredAdminSessions.length})
-                      </h3>
-                      <button type="button" onClick={() => fetchAdminStats()} className="text-xs text-blue-600 font-medium">
-                        Refresh
-                      </button>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={adminSearch}
-                      onChange={(e) => setAdminSearch(e.target.value)}
-                      placeholder="Search by question, visitor name, or session ID..."
-                      className="w-full px-3 py-2 rounded-xl bg-neutral-100 text-xs text-neutral-900 placeholder-neutral-400 focus:outline-none"
-                    />
-
-                    <div className="space-y-2">
-                      {filteredAdminSessions.map((s) => {
-                        const isExpanded = expandedSessionId === s.sessionId;
-                        return (
+                          {/* Messages Scroll Container (Auto-scrolls to bottom on open) */}
                           <div
-                            key={s.sessionId}
-                            onClick={() => setExpandedSessionId(isExpanded ? null : s.sessionId)}
-                            className="p-3 rounded-xl bg-neutral-50 hover:bg-neutral-100/70 border border-neutral-200/80 text-xs space-y-1.5 cursor-pointer transition-colors"
+                            ref={adminChatScrollRef}
+                            className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 bg-white"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                {s.isActiveNow && (
-                                  <span
-                                    className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0"
-                                    title="Active Now"
-                                  />
-                                )}
-                                <span className="font-semibold text-neutral-900 truncate">
-                                  {s.visitorName && s.visitorName !== 'Visitor'
-                                    ? `${s.visitorName} (${s.sessionId})`
-                                    : s.sessionId}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2 flex-shrink-0">
-                                <span className="text-neutral-500">{s.messageCount} msgs</span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleCopyTranscript(s, e)}
-                                  className="px-2 py-0.5 rounded bg-white border border-neutral-200 text-[10px] text-neutral-700 hover:bg-neutral-100"
-                                  title="Copy Full Chat"
-                                >
-                                  Copy
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleDeleteSession(s.sessionId, e)}
-                                  className="px-2 py-0.5 rounded bg-white border border-red-200 text-[10px] text-red-600 hover:bg-red-50"
-                                  title="Delete Session"
-                                >
-                                  Delete
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="text-[11px] text-neutral-400">
-                              {s.deviceInfo} {s.city ? `• ${s.city}` : ''}
-                            </div>
-
-                            {!isExpanded && s.lastUserMessage && (
-                              <p className="text-neutral-800 pt-0.5 truncate">
-                                <strong>Last Q:</strong> {s.lastUserMessage}
+                            {(selectedAdminSession.conversation || []).length === 0 ? (
+                              <p className="text-sm text-neutral-400 text-center py-12">
+                                No messages recorded in this session.
                               </p>
-                            )}
-
-                            {isExpanded && (
-                              <div
-                                onClick={(e) => e.stopPropagation()}
-                                className="mt-2 pt-2.5 border-t border-neutral-200/80 space-y-2 max-h-64 overflow-y-auto"
-                              >
-                                {(s.conversation || []).length === 0 ? (
-                                  <p className="text-neutral-400 italic">No messages recorded.</p>
-                                ) : (
-                                  (s.conversation || []).map((turn, idx) => (
+                            ) : (
+                              (selectedAdminSession.conversation || []).map((turn, idx) => {
+                                const isUserTurn = turn.role === 'user';
+                                return (
+                                  <div
+                                    key={idx}
+                                    className={`flex flex-col ${isUserTurn ? 'items-end' : 'items-start'}`}
+                                  >
+                                    <div className="flex items-center gap-2 mb-1 px-1 text-[11px] text-neutral-400">
+                                      <span className="font-semibold text-neutral-600">
+                                        {isUserTurn
+                                          ? selectedAdminSession.visitorName || 'Visitor'
+                                          : 'Vikash AI'}
+                                      </span>
+                                      {turn.ts && (
+                                        <span>
+                                          {new Date(turn.ts).toLocaleTimeString([], {
+                                            hour: '2-digit',
+                                            minute: '2-digit'
+                                          })}
+                                        </span>
+                                      )}
+                                    </div>
                                     <div
-                                      key={idx}
-                                      className={`p-2 rounded-lg text-xs leading-relaxed ${
-                                        turn.role === 'user'
-                                          ? 'bg-white border border-neutral-200/80 text-neutral-900'
-                                          : 'bg-neutral-200/50 text-neutral-800'
+                                      className={`max-w-[88%] sm:max-w-[80%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                                        isUserTurn
+                                          ? 'bg-neutral-900 text-white rounded-tr-sm'
+                                          : 'bg-neutral-100 text-neutral-900 rounded-tl-sm'
                                       }`}
                                     >
-                                      <div className="flex justify-between text-[10px] text-neutral-400 mb-0.5">
-                                        <span className="font-semibold text-neutral-600">
-                                          {turn.role === 'user' ? s.visitorName || 'Visitor' : 'Vikash AI'}
-                                        </span>
-                                        {turn.ts && (
-                                          <span>
-                                            {new Date(turn.ts).toLocaleTimeString([], {
-                                              hour: '2-digit',
-                                              minute: '2-digit'
-                                            })}
-                                          </span>
-                                        )}
-                                      </div>
-                                      <div className="whitespace-pre-wrap break-words">{turn.text}</div>
+                                      {turn.text}
                                     </div>
-                                  ))
-                                )}
-                              </div>
+                                  </div>
+                                );
+                              })
                             )}
                           </div>
-                        );
-                      })}
+                        </>
+                      )}
                     </div>
                   </div>
-                </>
+                </div>
               )}
             </div>
           </div>

@@ -385,52 +385,64 @@ function prepareTextForHindiTTS(text) {
 }
 
 async function synthesizeFishCustomVoice(text, tone, apiKey, voiceId, isHindi = false, isLiveCall = false) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), isLiveCall ? 6500 : 8500);
-
   // 👉 Fish Audio में देवनागरी '।' को '. ' करने से वाक्य का ठहराव और उच्चारण ज़्यादा साफ़ निकलता है
   const fishReadyText = isHindi ? String(text || '').replace(/।/g, '. ') : text;
 
-  try {
-    const res = await fetch('https://api.fish.audio/v1/tts', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        model: 's2.1-pro-free'
-      },
-      body: JSON.stringify({
-        text: fishReadyText,
-        reference_id: voiceId,
-        format: 'mp3',
-        mp3_bitrate: isLiveCall ? 128 : 192,
-        chunk_length: isLiveCall ? 120 : tone.chunkLength || 180,
-        normalize: true,
-        latency: isLiveCall ? 'balanced' : 'normal',
-        temperature: tone.temperature,
-        top_p: tone.topP,
-        prosody: {
-          speed: tone.fishSpeed,
-          volume: tone.fishVolume
-        }
-      })
-    });
-    clearTimeout(timeoutId);
+  const attemptOnce = async (timeoutMs) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      return { ok: false, audio: null, debug: `http_${res.status}:${errBody.slice(0, 140)}` };
+    try {
+      const res = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          model: 's2.1-pro-free'
+        },
+        body: JSON.stringify({
+          text: fishReadyText,
+          reference_id: voiceId,
+          format: 'mp3',
+          mp3_bitrate: 128,
+          chunk_length: isLiveCall ? 120 : Math.min(tone.chunkLength || 160, 160),
+          normalize: true,
+          latency: 'balanced',
+          temperature: tone.temperature,
+          top_p: tone.topP,
+          prosody: {
+            speed: tone.fishSpeed,
+            volume: tone.fishVolume
+          }
+        })
+      });
+      clearTimeout(timeoutId);
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        const retryable = res.status >= 500 || res.status === 429 || res.status === 408;
+        return { ok: false, audio: null, retryable, debug: `http_${res.status}:${errBody.slice(0, 140)}` };
+      }
+      const audioBuffer = await res.arrayBuffer();
+      if (!audioBuffer || audioBuffer.byteLength < 200) {
+        return { ok: false, audio: null, retryable: true, debug: 'empty_audio_buffer' };
+      }
+      return { ok: true, audio: audioBuffer, retryable: false, debug: 'ok' };
+    } catch (err) {
+      clearTimeout(timeoutId);
+      return { ok: false, audio: null, retryable: true, debug: `exception:${err?.name || 'error'}` };
     }
-    const audioBuffer = await res.arrayBuffer();
-    if (!audioBuffer || audioBuffer.byteLength < 200) {
-      return { ok: false, audio: null, debug: 'empty_audio_buffer' };
-    }
-    return { ok: true, audio: audioBuffer, debug: 'ok' };
-  } catch (err) {
-    clearTimeout(timeoutId);
-    return { ok: false, audio: null, debug: `exception:${err?.name || 'error'}` };
+  };
+
+  const firstAttempt = await attemptOnce(isLiveCall ? 7500 : 12000);
+  if (firstAttempt.ok || !firstAttempt.retryable) {
+    return firstAttempt;
   }
+
+  // 👉 हल्के नेटवर्क/सर्वर झटके पर Ananya (fallback) पर जाने से पहले 1 बार तुरंत Retry करें
+  await new Promise((r) => setTimeout(r, 200));
+  return attemptOnce(isLiveCall ? 7000 : 11000);
 }
 
 async function synthesizeHindiNeuralStream(text) {
