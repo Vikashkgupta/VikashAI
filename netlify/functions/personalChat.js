@@ -9,13 +9,7 @@ const CORS_HEADERS = {
 };
 
 let cachedWorkingModel = null;
-const notFoundModels = new Set([
-  'gemini-2.0-flash',
-  'gemini-2.0-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro'
-]);
+const notFoundModels = new Set();
 const quotaCooldownMap = new Map();
 
 function isModelCoolingDown(name) {
@@ -82,13 +76,17 @@ function getISTDateTime() {
 function getOrderedCandidateModels() {
   const ordered = [
     'gemini-flash-latest',
-    'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
     'gemma-3-27b-it',
     'gemma-3-12b-it'
   ].filter((m) => !notFoundModels.has(m) && !isModelCoolingDown(m));
 
-  const pool = ordered.length > 0 ? ordered : ['gemini-flash-latest', 'gemma-3-27b-it'];
+  const pool =
+    ordered.length > 0
+      ? ordered
+      : ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemma-3-27b-it'];
 
   if (cachedWorkingModel && !notFoundModels.has(cachedWorkingModel) && !isModelCoolingDown(cachedWorkingModel)) {
     return [cachedWorkingModel, ...pool.filter((m) => m !== cachedWorkingModel)];
@@ -136,12 +134,18 @@ function classifyUserIntent(message, chatMode = 'default') {
       m
     );
 
+  const asksExternalUniversityOrSite =
+    /\b(?:aku|aktu|ddu|dddugu|bhu|du|jnu|iit|nit|cbse|bseb|upmsp|ssc|upsc|rrb|nta|sarkari|portal|university|college|result|admit card|syllabus|official)\b/i.test(
+      m
+    );
+
   const needsSocialLinks =
     needsInstagramStats ||
     needsFacebookStats ||
-    /link|links|लिंक|social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़/i.test(
-      m
-    );
+    (!asksExternalUniversityOrSite &&
+      /social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़|(?:(?:vikash|विकास|tumhara|aapka|apna|social|insta|github|linkedin|fb|facebook)\s*(?:ka|ke|ki)?\s*(?:link|links|लिंक))/i.test(
+        m
+      ));
 
   const needsHiringLead =
     chatMode === 'recruiter' ||
@@ -164,9 +168,10 @@ function classifyUserIntent(message, chatMode = 'default') {
     !needsGitHub &&
     !needsInstagramStats &&
     !needsFacebookStats &&
-    /youtube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|portal|university|ddu|dddugu|release|movie|film/i.test(
-      m
-    );
+    (asksExternalUniversityOrSite ||
+      /youtube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|release|movie|film/i.test(
+        m
+      ));
 
   return {
     isGreetingOrShort,
@@ -1024,8 +1029,70 @@ function buildGracefulOfflineReply(message) {
 }
 
 /**
- * Simple, predictable model stream: Primary -> Fast Backup (No multi-wave over-engineering)
+ * Fast Parallel Race (Wave 1: 2 models simultaneously) + Instant Rescue
+ * Prevents sequential timeouts and keeps response well within Netlify's 10s window.
  */
+async function attemptSingleStream(cleanKey, modelName, systemInstruction, contents, reqSearch, timeoutMs, maxTokens, failedThisTurn) {
+  const isGemma = modelName.toLowerCase().includes('gemma');
+  const withSearch = Boolean(reqSearch && !isGemma);
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
+
+  const payload = isGemma
+    ? {
+        contents: [
+          { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
+          { role: 'model', parts: [{ text: 'Understood.' }] },
+          ...contents
+        ],
+        generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
+      }
+    : {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          temperature: withSearch ? 0.25 : 0.45,
+          maxOutputTokens: maxTokens
+        }
+      };
+
+  if (withSearch) {
+    payload.tools = [{ google_search: {} }];
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+
+    if (res.ok && res.body) {
+      cachedWorkingModel = modelName;
+      return { ok: true, response: res, modelUsed: modelName };
+    }
+
+    const errTxt = await res.text().catch(() => '');
+    if (res.status === 404) notFoundModels.add(modelName);
+    if (res.status === 429) markModelCooldown(modelName, 45000);
+    if (!withSearch) failedThisTurn.add(modelName);
+    if (cachedWorkingModel === modelName) cachedWorkingModel = null;
+    throw new Error(`${modelName}(${res.status}): ${errTxt.slice(0, 70)}`);
+  } catch (err) {
+    clearTimeout(timer);
+    if (!withSearch) failedThisTurn.add(modelName);
+    if (cachedWorkingModel === modelName) cachedWorkingModel = null;
+    throw new Error(`${modelName}: ${err?.name === 'AbortError' ? 'timeout' : err?.message}`);
+  }
+}
+
 async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
   const cleanKey = String(apiKey || '').trim();
   const candidates = getOrderedCandidateModels();
@@ -1033,79 +1100,55 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
   const failedThisTurn = new Set();
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  // Attempt 1: With Google Search (if requested) on the primary model
-  // Attempt 2: Fast direct stream without search tool if search timed out or failed
-  const attempts = useSearch
-    ? [
-        { modelName: candidates[0], withSearch: true, timeoutMs: 4800 },
-        { modelName: candidates[1] || candidates[0], withSearch: false, timeoutMs: 3800 }
-      ]
-    : candidates.slice(0, 2).map((modelName) => ({
-        modelName,
-        withSearch: false,
-        timeoutMs: 3600
-      }));
-
-  for (const { modelName, withSearch: reqSearch, timeoutMs } of attempts) {
-    if (!modelName) continue;
-    const isGemma = modelName.toLowerCase().includes('gemma');
-    const withSearch = Boolean(reqSearch && !isGemma);
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
-
-    const payload = isGemma
-      ? {
-          contents: [
-            { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
-            { role: 'model', parts: [{ text: 'Understood.' }] },
-            ...contents
-          ],
-          generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
-        }
-      : {
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents,
-          generationConfig: {
-            temperature: withSearch ? 0.25 : 0.45,
-            maxOutputTokens: maxTokens
-          }
-        };
-
-    if (withSearch) {
-      payload.tools = [{ google_search: {} }];
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+  // Wave 1: Race top 2 models in parallel so a single slow/429 model never wastes time!
+  const wave1 = candidates.slice(0, 2);
+  if (wave1.length > 0) {
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': cleanKey
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-      clearTimeout(timer);
-
-      if (res.ok && res.body) {
-        cachedWorkingModel = modelName;
-        return { ok: true, response: res, modelUsed: modelName, failedThisTurn };
+      const winner = await Promise.any(
+        wave1.map((m, idx) =>
+          attemptSingleStream(
+            cleanKey,
+            m,
+            systemInstruction,
+            contents,
+            useSearch && idx === 0,
+            useSearch ? 4600 : 3800,
+            maxTokens,
+            failedThisTurn
+          )
+        )
+      );
+      return { ...winner, failedThisTurn };
+    } catch (aggErr) {
+      if (Array.isArray(aggErr?.errors)) {
+        errors.push(...aggErr.errors.map((e) => e.message));
       }
+    }
+  }
 
-      const errTxt = await res.text().catch(() => '');
-      errors.push(`${modelName}(${res.status}): ${errTxt.slice(0, 80)}`);
-
-      if (res.status === 404) notFoundModels.add(modelName);
-      if (res.status === 429) markModelCooldown(modelName, 60000);
-      if (!withSearch) failedThisTurn.add(modelName);
-      if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-    } catch (err) {
-      clearTimeout(timer);
-      errors.push(`${modelName}: ${err?.name === 'AbortError' ? 'timeout' : err?.message}`);
-      if (!withSearch) failedThisTurn.add(modelName);
-      if (cachedWorkingModel === modelName) cachedWorkingModel = null;
+  // Wave 2: Race next 2 backup models (including Gemma) without search tool for guaranteed speed
+  const wave2 = candidates.slice(2, 4);
+  if (wave2.length > 0) {
+    try {
+      const winner = await Promise.any(
+        wave2.map((m) =>
+          attemptSingleStream(
+            cleanKey,
+            m,
+            systemInstruction,
+            contents,
+            false,
+            3400,
+            maxTokens,
+            failedThisTurn
+          )
+        )
+      );
+      return { ...winner, failedThisTurn };
+    } catch (aggErr) {
+      if (Array.isArray(aggErr?.errors)) {
+        errors.push(...aggErr.errors.map((e) => e.message));
+      }
     }
   }
 
@@ -1116,42 +1159,47 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
   const cleanKey = String(apiKey || '').trim();
   const allOrdered = getOrderedCandidateModels();
   const unskipped = allOrdered.filter((m) => !skipModels.has(m));
-  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))];
-  const errors = [];
+  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))].slice(0, 3);
 
-  for (const modelName of candidates.slice(0, 3)) {
-    const isGemma = modelName.toLowerCase().includes('gemma');
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
-    const payload = isGemma
-      ? {
-          contents: [
-            { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
-            { role: 'model', parts: [{ text: 'Understood.' }] },
-            ...contents
-          ],
-          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
-        }
-      : {
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents,
-          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
-        };
+  try {
+    const winner = await Promise.any(
+      candidates.map(async (modelName) => {
+        const isGemma = modelName.toLowerCase().includes('gemma');
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+        const payload = isGemma
+          ? {
+              contents: [
+                { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
+                { role: 'model', parts: [{ text: 'Understood.' }] },
+                ...contents
+              ],
+              generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+            }
+          : {
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents,
+              generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+            };
 
-    try {
-      const res = await fetchWithTimeout(
-        endpoint,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': cleanKey
+        const res = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': cleanKey
+            },
+            body: JSON.stringify(payload)
           },
-          body: JSON.stringify(payload)
-        },
-        5500
-      );
+          4200
+        );
 
-      if (res.ok) {
+        if (!res.ok) {
+          if (res.status === 404) notFoundModels.add(modelName);
+          if (res.status === 429) markModelCooldown(modelName, 45000);
+          throw new Error(`rescue-${modelName}(${res.status})`);
+        }
+
         const data = await res.json();
         const text =
           data?.candidates?.[0]?.content?.parts
@@ -1159,21 +1207,16 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
             .map((p) => p.text)
             .join('')
             .trim() || '';
-        if (text) {
-          cachedWorkingModel = modelName;
-          return { ok: true, text, modelUsed: modelName };
-        }
-      } else {
-        const errTxt = await res.text().catch(() => '');
-        errors.push(`rescue-${modelName}(${res.status}): ${errTxt.slice(0, 80)}`);
-        if (res.status === 404) notFoundModels.add(modelName);
-        if (res.status === 429) markModelCooldown(modelName, 45000);
-      }
-    } catch (err) {
-      errors.push(`rescue-${modelName}: ${err?.message}`);
-    }
+        if (!text) throw new Error(`empty-${modelName}`);
+        cachedWorkingModel = modelName;
+        return { ok: true, text, modelUsed: modelName };
+      })
+    );
+    return winner;
+  } catch (aggErr) {
+    const msg = Array.isArray(aggErr?.errors) ? aggErr.errors.map((e) => e.message).join(' | ') : 'Rescue failed';
+    return { ok: false, errorText: msg };
   }
-  return { ok: false, errorText: errors.join(' | ') };
 }
 
 export default async (req) => {
