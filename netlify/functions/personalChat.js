@@ -169,7 +169,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     !needsInstagramStats &&
     !needsFacebookStats &&
     (asksExternalUniversityOrSite ||
-      /youtube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|release|movie|film/i.test(
+      /youtube|utube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|one\s*shot|1\s*shot|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|release|movie|film/i.test(
         m
       ));
 
@@ -773,7 +773,7 @@ function buildConciseSystemPrompt({
 1. Identity: You are Vikash AI (created by Vikash), NEVER Vikash himself. Always refer to Vikash in the third person ("विकास", "वे", "उनका").
 2. Language & Script: Reply in natural Hindi/Hinglish (or pure English if asked in English). Write Hindi words in Devanagari and keep English/technical terms in English. Strictly use ONLY Devanagari and Latin scripts (never Urdu/Arabic/Bengali).
 3. Clean Formatting: Never use LaTeX ($ or \\frac); write clean plain math (e.g., 800 × 20 / 100 = ₹160). Finish every sentence completely.
-4. Search, Dates & Links: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Compare event/release dates from Google Search with today's date before calling anything released or upcoming. For YouTube videos/lectures, provide only a verified direct video URL (youtube.com/watch?v=... or youtu.be/...) from search results — never invent random video IDs or search URLs. For weather without a city or GPS location, ask which city they want.
+4. Search, Dates & Links: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Compare event/release dates from Google Search with today's date before calling anything released or upcoming. For YouTube videos/lectures, share only a verified direct URL from search results if available; if no direct URL is returned, NEVER stay silent — clearly recommend the best verified YouTube channel/playlist names and search keywords to watch it. For weather without a city or GPS location, ask which city they want.
 5. Vikash Facts: Only use verified facts below for Vikash; never guess. Mention personal details (like friend Akash) only when asked about his personal life.`,
   ];
 
@@ -1112,7 +1112,7 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
             systemInstruction,
             contents,
             useSearch && idx === 0,
-            useSearch ? 4600 : 3800,
+            useSearch ? 5500 : 4200,
             maxTokens,
             failedThisTurn
           )
@@ -1138,7 +1138,7 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
             systemInstruction,
             contents,
             false,
-            3400,
+            4200,
             maxTokens,
             failedThisTurn
           )
@@ -1159,7 +1159,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
   const cleanKey = String(apiKey || '').trim();
   const allOrdered = getOrderedCandidateModels();
   const unskipped = allOrdered.filter((m) => !skipModels.has(m));
-  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))].slice(0, 3);
+  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))].slice(0, 4);
 
   try {
     const winner = await Promise.any(
@@ -1191,7 +1191,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
             },
             body: JSON.stringify(payload)
           },
-          4200
+          5800
         );
 
         if (!res.ok) {
