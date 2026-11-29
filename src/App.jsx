@@ -207,25 +207,32 @@ function renderInlineMarkdown(line) {
     pushToken(email, `mailto:${email}`)
   );
 
-  const parts = step3.split(/(\[\[LINKTOKEN_\d+\]\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g);
+  const renderLinkTokens = (segment, keyPrefix) => {
+    const subParts = String(segment || '').split(/(\[\[LINKTOKEN_\d+\]\])/g);
+    return subParts.map((sub, j) => {
+      const linkMatch = sub.match(/^\[\[LINKTOKEN_(\d+)\]\]$/);
+      if (linkMatch) {
+        const item = tokens[Number(linkMatch[1])];
+        if (!item) return null;
+        const isTelOrMail = item.href.startsWith('tel:') || item.href.startsWith('mailto:');
+        return (
+          <a
+            key={`${keyPrefix}-${j}`}
+            href={item.href}
+            target={isTelOrMail ? undefined : '_blank'}
+            rel={isTelOrMail ? undefined : 'noopener noreferrer'}
+            className="text-blue-600 hover:text-blue-700 underline underline-offset-2 font-medium break-all"
+          >
+            {item.label}
+          </a>
+        );
+      }
+      return <React.Fragment key={`${keyPrefix}-${j}`}>{sub}</React.Fragment>;
+    });
+  };
+
+  const parts = step3.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g);
   return parts.map((part, i) => {
-    const linkMatch = part.match(/^\[\[LINKTOKEN_(\d+)\]\]$/);
-    if (linkMatch) {
-      const item = tokens[Number(linkMatch[1])];
-      if (!item) return null;
-      const isTelOrMail = item.href.startsWith('tel:') || item.href.startsWith('mailto:');
-      return (
-        <a
-          key={i}
-          href={item.href}
-          target={isTelOrMail ? undefined : '_blank'}
-          rel={isTelOrMail ? undefined : 'noopener noreferrer'}
-          className="text-blue-600 hover:text-blue-700 underline underline-offset-2 font-medium break-all"
-        >
-          {item.label}
-        </a>
-      );
-    }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
         <code
@@ -239,18 +246,18 @@ function renderInlineMarkdown(line) {
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
         <strong key={i} className="font-semibold text-neutral-900">
-          {part.slice(2, -2)}
+          {renderLinkTokens(part.slice(2, -2), `b-${i}`)}
         </strong>
       );
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
       return (
         <em key={i} className="italic text-neutral-800">
-          {part.slice(1, -1)}
+          {renderLinkTokens(part.slice(1, -1), `em-${i}`)}
         </em>
       );
     }
-    return <React.Fragment key={i}>{part}</React.Fragment>;
+    return <React.Fragment key={i}>{renderLinkTokens(part, `t-${i}`)}</React.Fragment>;
   });
 }
 
@@ -712,6 +719,7 @@ export default function App() {
   const abortControllerRef = useRef(null);
   const mainScrollRef = useRef(null);
   const messagesEndRef = useRef(null);
+  const inputTextareaRef = useRef(null);
   const userScrolledUpRef = useRef(false);
   const audioPlayerRef = useRef(null);
   const audioCtxRef = useRef(null);
@@ -744,6 +752,8 @@ export default function App() {
     }
   });
   const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPwd, setShowAdminPwd] = useState(false);
+  const [adminShake, setAdminShake] = useState(false);
   const [adminAuthorized, setAdminAuthorized] = useState(false);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
@@ -776,14 +786,14 @@ export default function App() {
   }, [messages]);
 
   useEffect(() => {
-    const handleOutsideClick = (e) => {
-      if (voiceMenuRef.current && !voiceMenuRef.current.contains(e.target)) {
-        setShowVoiceMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
+    const el = inputTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxHeight = 76;
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${Math.max(36, nextHeight)}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [input]);
 
   const handleSelectVoice = (voiceId) => {
     stopAllAudio();
@@ -1898,7 +1908,14 @@ export default function App() {
         const spoken = String(e.results[0][0].transcript || '').trim();
         setIsListening(false);
         if (spoken) {
-          setInput(spoken);
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+          setTimeout(() => {
+            const el = inputTextareaRef.current;
+            if (el) {
+              el.focus();
+              el.scrollTop = el.scrollHeight;
+            }
+          }, 50);
         }
       };
       recognition.onerror = () => setIsListening(false);
@@ -1933,8 +1950,10 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setAdminError(data.error || 'लॉगिन विफल रहा');
+        setAdminError(data.error || 'Wrong passcode, try again');
         setAdminAuthorized(false);
+        setAdminShake(true);
+        setTimeout(() => setAdminShake(false), 450);
       } else {
         setAdminAuthorized(true);
         setAdminData(data);
@@ -2676,7 +2695,7 @@ export default function App() {
             e.preventDefault();
             if (canSend) sendMessage(input);
           }}
-          className="flex items-center gap-1.5 bg-neutral-100 rounded-full p-1.5"
+          className="flex items-end gap-1.5 bg-neutral-100 rounded-[26px] p-1.5"
         >
           <button
             type="button"
@@ -2697,20 +2716,25 @@ export default function App() {
             </svg>
           </button>
 
-          <input
-            type="text"
+          <textarea
+            ref={inputTextareaRef}
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (canSend) sendMessage(input);
+              }
+            }}
             placeholder={
               isLiveCallActive
                 ? 'Live call active...'
                 : isListening
                 ? 'Listening...'
-                : isBusy
-                ? 'Ask anything...'
                 : 'Ask anything...'
             }
-            className="flex-1 bg-transparent py-1.5 px-1 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none border-0"
+            className="flex-1 bg-transparent py-2 px-1 text-sm leading-5 text-neutral-900 placeholder-neutral-400 focus:outline-none border-0 resize-none max-h-[76px]"
             autoComplete="off"
           />
 
@@ -2779,7 +2803,7 @@ export default function App() {
                 <p className="text-xs text-neutral-500 mt-0.5 truncate">
                   {adminAuthorized
                     ? 'Monitor visitor conversations, analytics & live AI memory'
-                    : 'Enter admin password to unlock'}
+                    : 'Private Access'}
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
@@ -2836,32 +2860,111 @@ export default function App() {
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-neutral-50/40">
               {!adminAuthorized ? (
                 <div className="flex-1 flex items-center justify-center p-6">
+                  <style>{`
+                    @keyframes vkPassShake {
+                      0%, 100% { transform: translateX(0); }
+                      20% { transform: translateX(-7px); }
+                      40% { transform: translateX(7px); }
+                      60% { transform: translateX(-5px); }
+                      80% { transform: translateX(5px); }
+                    }
+                    .vk-pass-shake { animation: vkPassShake 0.38s ease-in-out; }
+                  `}</style>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       fetchAdminStats();
                     }}
-                    className="w-full max-w-sm bg-white p-7 rounded-2xl border border-neutral-200/90 shadow-sm space-y-4 text-center"
+                    className={`w-full max-w-sm bg-white p-7 sm:p-8 rounded-3xl border border-neutral-200/90 shadow-lg space-y-5 text-center ${
+                      adminShake ? 'vk-pass-shake' : ''
+                    }`}
                   >
-                    <div className="space-y-1">
-                      <h3 className="text-base font-semibold text-neutral-900">Admin Verification</h3>
-                      <p className="text-xs text-neutral-500">Enter your Netlify Admin Password to continue</p>
+                    <div className="flex flex-col items-center space-y-3">
+                      <div className="relative">
+                        <div className="w-16 h-16 rounded-full bg-neutral-900 overflow-hidden ring-4 ring-neutral-100 shadow-sm flex items-center justify-center">
+                          {!avatarError ? (
+                            <img
+                              src={VIKASH_AVATAR_URL}
+                              alt="Vikash"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-xl font-bold text-white">V</span>
+                          )}
+                        </div>
+                        <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-neutral-900 text-white flex items-center justify-center ring-2 ring-white">
+                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth="2.2"
+                              d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+                            />
+                          </svg>
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-lg font-semibold text-neutral-900 tracking-tight">
+                          Welcome back, Vikash
+                        </h3>
+                        <p className="text-xs text-neutral-500">Enter your passcode to continue</p>
+                      </div>
                     </div>
-                    <input
-                      type="password"
-                      value={adminPassword}
-                      onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="Admin Password"
-                      className="w-full px-4 py-3 rounded-xl bg-neutral-100 text-sm text-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-                      autoFocus
-                    />
+
+                    <div className="relative">
+                      <input
+                        type={showAdminPwd ? 'text' : 'password'}
+                        value={adminPassword}
+                        onChange={(e) => {
+                          setAdminPassword(e.target.value);
+                          if (adminError) setAdminError('');
+                        }}
+                        placeholder="Passcode"
+                        className="w-full pl-4 pr-11 py-3.5 rounded-2xl bg-neutral-100 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-neutral-900/15 border border-transparent focus:border-neutral-300 transition-all"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPwd((prev) => !prev)}
+                        aria-label={showAdminPwd ? 'Hide passcode' : 'Show passcode'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-neutral-400 hover:text-neutral-800 transition-colors"
+                      >
+                        {showAdminPwd ? (
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth="2"
+                              d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"
+                            />
+                          </svg>
+                        ) : (
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth="2"
+                              d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+                            />
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth="2"
+                              d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"
+                            />
+                          </svg>
+                        )}
+                      </button>
+                    </div>
+
                     {adminError && <p className="text-xs text-red-500 font-medium">{adminError}</p>}
+
                     <button
                       type="submit"
                       disabled={adminLoading || !adminPassword.trim()}
-                      className="w-full py-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-sm font-semibold disabled:opacity-50 transition-colors"
+                      className="w-full py-3.5 rounded-2xl bg-neutral-900 hover:bg-neutral-800 active:scale-[0.98] text-white text-sm font-semibold disabled:opacity-40 transition-all shadow-sm"
                     >
-                      {adminLoading ? 'Checking...' : 'Unlock Dashboard'}
+                      {adminLoading ? 'Unlocking...' : 'Unlock'}
                     </button>
                   </form>
                 </div>
