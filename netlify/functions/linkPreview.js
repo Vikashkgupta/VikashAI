@@ -206,7 +206,7 @@ export default async (req) => {
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
+    const timer = setTimeout(() => controller.abort(), 2200);
     const res = await fetch(normalizedUrl, {
       method: 'GET',
       redirect: 'follow',

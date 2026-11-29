@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend (Netlify Functions 2.0 Web-Standard SSE)
+// Vikash AI — Simplified, Fast & Secure Personal Assistant Backend (SSE)
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -9,9 +9,6 @@ const CORS_HEADERS = {
 };
 
 let cachedWorkingModel = null;
-let cachedDiscoveredModels = null;
-let cachedDiscoveredAt = 0;
-
 const notFoundModels = new Set([
   'gemini-2.0-flash',
   'gemini-2.0-flash-lite',
@@ -82,104 +79,21 @@ function getISTDateTime() {
   return { dateStr, timeStr };
 }
 
-function isSupportedTextModel(name) {
-  const n = String(name || '').toLowerCase();
-  if (notFoundModels.has(n) || isModelCoolingDown(n)) return false;
-  if (
-    /embedding|imagen|veo|aqa|tts|audio|robotics|learnlm|image|thinking|omni|transcribe|computer-use|deep-research|argon|carbon|hydrogen|neon|2\.0-|2\.5-pro|2\.5-flash|exp/i.test(
-      n
-    )
-  ) {
-    return false;
-  }
-  return (n.startsWith('gemini-') && n.includes('flash')) || n.startsWith('gemma-3-');
-}
-
-function rankModel(name) {
-  const n = String(name || '').toLowerCase();
-  if (n.startsWith('gemini-3.5') && n.includes('flash-lite')) return 100;
-  if (n === 'gemini-flash-latest') return 94;
-  if (n.startsWith('gemini-3') && n.includes('flash') && !n.includes('lite') && !n.includes('preview')) return 92;
-  if (n === 'gemini-flash-lite-latest') return 88;
-  if (n.startsWith('gemini-3') && n.includes('flash-lite') && !n.includes('preview')) return 85;
-  if (n.startsWith('gemini-3') && n.includes('flash')) return 80;
-  if (n.includes('gemma-3-27b')) return 72;
-  if (n.includes('gemma-3-12b')) return 65;
-  return 50;
-}
-
-function diversifyModelPool(list) {
-  const unique = [...new Set(list.filter(Boolean))];
-  const primaryLite = unique.find((m) => /flash-lite/i.test(m));
-  const primaryFlash = unique.find((m) => /flash/i.test(m) && !/lite/i.test(m));
-  const backupLite = unique.find((m) => /flash-lite/i.test(m) && m !== primaryLite);
-  const backupGemma = unique.find((m) => /gemma-3/i.test(m));
-
-  const ordered = [primaryLite, primaryFlash, backupLite, backupGemma, ...unique].filter(Boolean);
-  return [...new Set(ordered)];
-}
-
-function getDefaultCandidateModels() {
-  const base = [
+function getOrderedCandidateModels() {
+  const ordered = [
     'gemini-3.5-flash-lite',
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
     'gemma-3-27b-it',
-    'gemini-3-flash-preview',
-    'gemini-3.1-flash-lite-preview'
-  ].filter((m) => !isModelCoolingDown(m) && !notFoundModels.has(m));
+    'gemma-3-12b-it'
+  ].filter((m) => !notFoundModels.has(m) && !isModelCoolingDown(m));
 
-  const fallbackPool =
-    base.length > 0
-      ? base
-      : ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemma-3-27b-it'];
+  const pool = ordered.length > 0 ? ordered : ['gemini-flash-latest', 'gemma-3-27b-it'];
 
-  if (cachedWorkingModel && !isModelCoolingDown(cachedWorkingModel) && !notFoundModels.has(cachedWorkingModel)) {
-    return diversifyModelPool([cachedWorkingModel, ...fallbackPool.filter((m) => m !== cachedWorkingModel)]);
+  if (cachedWorkingModel && !notFoundModels.has(cachedWorkingModel) && !isModelCoolingDown(cachedWorkingModel)) {
+    return [cachedWorkingModel, ...pool.filter((m) => m !== cachedWorkingModel)];
   }
-  return diversifyModelPool(fallbackPool);
-}
-
-async function getCandidateModels(apiKey) {
-  const now = Date.now();
-  if (!cachedDiscoveredModels || now - cachedDiscoveredAt > 10 * 60 * 1000) {
-    try {
-      const res = await fetchWithTimeout(
-        'https://generativelanguage.googleapis.com/v1beta/models',
-        { headers: { 'x-goog-api-key': apiKey } },
-        1400
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const valid = (data.models || [])
-          .filter(
-            (m) =>
-              Array.isArray(m.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent')
-          )
-          .map((m) => m.name.replace(/^models\//, ''))
-          .filter(isSupportedTextModel)
-          .sort((a, b) => rankModel(b) - rankModel(a));
-
-        if (valid.length > 0) {
-          cachedDiscoveredModels = valid;
-          cachedDiscoveredAt = Date.now();
-        }
-      }
-    } catch {}
-  }
-
-  const pool =
-    cachedDiscoveredModels && cachedDiscoveredModels.length > 0
-      ? cachedDiscoveredModels.filter((m) => !isModelCoolingDown(m) && !notFoundModels.has(m))
-      : getDefaultCandidateModels();
-
-  const diversified = diversifyModelPool(pool.length > 0 ? pool : getDefaultCandidateModels());
-
-  if (cachedWorkingModel && !isModelCoolingDown(cachedWorkingModel) && !notFoundModels.has(cachedWorkingModel)) {
-    return [cachedWorkingModel, ...diversified.filter((m) => m !== cachedWorkingModel)];
-  }
-  return diversified;
+  return pool;
 }
 
 function classifyUserIntent(message, chatMode = 'default') {
@@ -194,13 +108,18 @@ function classifyUserIntent(message, chatMode = 'default') {
   const asksAboutVikash =
     /vikash|विकास|tumhara|tumhare|aapka|aapke|unka|unke|his|your|portfolio|resume|cv/i.test(m);
 
-  const needsGitHub =
-    chatMode === 'recruiter' ||
-    /github|repo|repository|latest commit|portfolio|resume|cv|kshirsagar|laddu ai|artspot|vikashai|vikashbot/i.test(
+  const isGeneralCodingQuestion =
+    /python code|java code|javascript code|c\+\+ code|bug|bugs|debug|write code|code likho|program likho|error fix/i.test(
       m
-    ) ||
-    (/project|projects|प्रोजेक्ट|बनाया/i.test(m) &&
-      (asksAboutVikash || !/python code|java code|bug|bugs|debug|write code|code likho|program/i.test(m)));
+    );
+
+  const needsGitHub =
+    !isGeneralCodingQuestion &&
+    (chatMode === 'recruiter' ||
+      /github|repo|repository|latest commit|portfolio|resume|cv|kshirsagar|laddu ai|artspot|vikashai|vikashbot/i.test(
+        m
+      ) ||
+      (/project|projects|प्रोजेक्ट|बनाया/i.test(m) && asksAboutVikash));
 
   const needsInstagramStats =
     /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|view|views|व्यू|व्यूज|व्यूज़|comment|comments|कमेंट|कमेंट्स|reel|reels|रील|रील्स|रियल|creator/i.test(
@@ -226,19 +145,20 @@ function classifyUserIntent(message, chatMode = 'default') {
     );
 
   const needsAboutBio =
-    !isGreetingOrShort ||
-    chatMode === 'recruiter' ||
-    needsGitHub ||
-    /vikash|विकास|about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
-      m
-    );
+    !isGreetingOrShort &&
+    (chatMode === 'recruiter' ||
+      needsGitHub ||
+      asksAboutVikash ||
+      /about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
+        m
+      ));
 
   const needsGoogleSearch =
     !isGreetingOrShort &&
     !needsGitHub &&
     !needsInstagramStats &&
     !needsFacebookStats &&
-    /youtube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|portal|university|ddu|dddugu/i.test(
+    /youtube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|portal|university|ddu|dddugu|release|movie|film/i.test(
       m
     );
 
@@ -278,8 +198,7 @@ function buildValidGeminiContents(history, userMessage) {
   for (const msg of Array.isArray(history) ? history : []) {
     const role = msg?.role === 'assistant' || msg?.role === 'model' ? 'model' : 'user';
     const text = String(msg?.text || msg?.content || '').trim();
-    if (!text) continue;
-    if (text.includes('Something went wrong')) continue;
+    if (!text || text.includes('Something went wrong')) continue;
 
     if (cleaned.length === 0 && role === 'model') continue;
 
@@ -321,11 +240,11 @@ async function fetchGitHubData() {
 
   try {
     const [profileRes, reposRes] = await Promise.all([
-      fetchWithTimeout(`https://api.github.com/users/${encodeURIComponent(username)}`, { headers }, 2500),
+      fetchWithTimeout(`https://api.github.com/users/${encodeURIComponent(username)}`, { headers }, 2400),
       fetchWithTimeout(
         `https://api.github.com/users/${encodeURIComponent(username)}/repos?sort=pushed&per_page=12`,
         { headers },
-        2500
+        2400
       )
     ]);
 
@@ -397,8 +316,8 @@ async function fetchInstagramData() {
     const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, mRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 3000),
-      fetchWithTimeout(mediaUrl, {}, 3800)
+      fetchWithTimeout(profileUrl, {}, 2800),
+      fetchWithTimeout(mediaUrl, {}, 3500)
     ]);
     if (!pRes.ok) return null;
     const profile = await pRes.json();
@@ -448,8 +367,8 @@ async function fetchFacebookData() {
     const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,reactions.summary(true),likes.summary(true),comments.summary(true)&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, postsRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 3000),
-      fetchWithTimeout(postsUrl, {}, 3800)
+      fetchWithTimeout(profileUrl, {}, 2800),
+      fetchWithTimeout(postsUrl, {}, 3500)
     ]);
     if (!pRes.ok) return null;
     const profile = await pRes.json();
@@ -601,7 +520,7 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
   }
 
   sections.push(
-    `NOTE: Always answer using these exact live Likes, Comments, Dates, and Links. If asked for the oldest PHOTO specifically, use [OLDEST PHOTO] (not a Reel/Video). If asked about Reel/Post views specifically, give the exact live Likes & Comments from above and politely mention that Instagram API only provides Likes & Comments (not live view count).`
+    `NOTE: Use these exact live Likes, Comments, Dates, and Links. If asked about Reel views, share exact Likes & Comments and mention Instagram API does not expose live view count.`
   );
 
   return sections.join('\n\n');
@@ -658,7 +577,7 @@ function getSupabaseCredentials() {
   return { url, keys };
 }
 
-async function supabaseRequest(path, options = {}, timeoutMs = 2500) {
+async function supabaseRequest(path, options = {}, timeoutMs = 2400) {
   const { url, keys } = getSupabaseCredentials();
   if (!url || keys.length === 0) {
     return { ok: false, status: 0, data: null, error: 'Missing SUPABASE_URL or API key' };
@@ -817,17 +736,12 @@ function formatNoteRelativeAge(createdAtIso) {
   });
 
   const diffDays = Math.max(0, Math.floor((Date.now() - createdMs) / (1000 * 60 * 60 * 24)));
-  const ageLabel =
-    diffDays === 0
-      ? 'Today'
-      : diffDays === 1
-      ? 'Yesterday'
-      : `${diffDays} days ago`;
+  const ageLabel = diffDays === 0 ? 'Today' : diffDays === 1 ? 'Yesterday' : `${diffDays} days ago`;
 
   return `Saved on: ${savedDateStr} (${ageLabel})`;
 }
 
-function buildModularSystemPrompt({
+function buildConciseSystemPrompt({
   intent,
   userMessage,
   chatMode,
@@ -843,38 +757,36 @@ function buildModularSystemPrompt({
   ist
 }) {
   const lines = [
-    `You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant, AND (2) the official Personal Assistant of Vikash Kumar Gupta.`,
-    `STRICT IDENTITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Even if a user asks "अपने बारे में बताओ", introduce yourself as Vikash AI (created by Vikash Kumar Gupta) and ALWAYS refer to Vikash in the THIRD PERSON ("विकास", "वे", "उनका") — NEVER say "मेरा जन्म 6 जून को हुआ" or "मेरे दोस्त का नाम आकाश है".`,
-    `Style & Script Rules: Friendly, smart, natural conversational Hindi/Hinglish (or pure English if the user asks in English). ALWAYS write Hindi words in clean Devanagari script (e.g., "सबसे बड़ा या सबसे छोटा एलिमेंट ढूँढते हैं") and keep English/technical terms in English script (e.g., "Heap Sort", "Binary Tree", "React", "API"). Strictly use ONLY Devanagari and Latin (English) scripts — NEVER output Urdu, Arabic, or Bengali characters.`,
-    `FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.`,
-    `CAPABILITY 1 (UNIVERSAL GENERAL KNOWLEDGE & LINKS): For ANY general world question (websites/links like DDU Gorakhpur University / AKTU, festivals, coding, study, science, GK, weather, news, math, or everyday advice), ALWAYS answer helpfully using your full general knowledge and Google Search results when available. When answering about upcoming/recent movies, releases, schedules, or events, use Google Search thoroughly to get the latest official release date and compare it carefully with TODAY'S REAL-WORLD DATE (${ist.dateStr}) before saying whether something has released or is upcoming — NEVER guess or rely on outdated pre-cutoff assumptions. CRITICAL LINK RULE: Whenever a user asks for a YouTube video, lecture, or tutorial link, NEVER output a YouTube search URL (like youtube.com/results?search_query=...). Always output a SPECIFIC direct video link (like https://www.youtube.com/watch?v=... or https://youtu.be/...) found from Google Search results or verified video knowledge so that the video thumbnail preview loads properly! For weather questions, if the visitor has not shared GPS location and did not mention a city, ask which city's weather they want (or clearly state you are showing Barabanki's weather by default and ask their city).`,
-    `CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, and projects — mention personal details (like friend Akash, relationship status, or exams) ONLY when the visitor specifically asks about his personal life, friends, or current status.`,
-    `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
+    `You are "Vikash AI" — both a smart Universal AI Assistant and the official Personal Assistant of Vikash Kumar Gupta.`,
+    `CORE RULES:
+1. Identity: You are Vikash AI (created by Vikash), NEVER Vikash himself. Always refer to Vikash in the third person ("विकास", "वे", "उनका").
+2. Language & Script: Reply in natural Hindi/Hinglish (or pure English if asked in English). Write Hindi words in Devanagari and keep English/technical terms in English. Strictly use ONLY Devanagari and Latin scripts (never Urdu/Arabic/Bengali).
+3. Clean Formatting: Never use LaTeX ($ or \\frac); write clean plain math (e.g., 800 × 20 / 100 = ₹160). Finish every sentence completely.
+4. Search, Dates & Links: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Compare event/release dates from Google Search with today's date before calling anything released or upcoming. For YouTube videos/lectures, provide only a verified direct video URL (youtube.com/watch?v=... or youtu.be/...) from search results — never invent random video IDs or search URLs. For weather without a city or GPS location, ask which city they want.
+5. Vikash Facts: Only use verified facts below for Vikash; never guess. Mention personal details (like friend Akash) only when asked about his personal life.`,
   ];
 
   if (visitorName && visitorName !== 'Visitor') {
-    lines.push(`Visitor Name: ${visitorName} (address them naturally by name when appropriate).`);
+    lines.push(`Visitor Name: ${visitorName}.`);
   }
 
   if (chatMode === 'recruiter') {
-    lines.push(
-      `MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, and invite them to connect.`
-    );
+    lines.push(`Mode: Portfolio / Recruiter Showcase — highlight Vikash's B.Tech AIML, MERN + AI projects, and invite connection.`);
   }
 
   if (isLiveCall) {
     lines.push(
-      `MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Start with a very short, direct first sentence (5 to 8 words) so voice playback begins immediately, followed by 1 to 2 crisp conversational sentences (2 to 3 short sentences total). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, fast, and natural.`
+      `Mode: LIVE VOICE CALL — start with a crisp 5–8 word first sentence, followed by 1–2 short conversational sentences. No markdown lists, tables, or raw URLs.`
     );
   } else {
     lines.push(
-      `SMART UI BOXES (Use ONLY when helpful, keep normal chat as plain text):
-- For programming code or terminal commands: use fenced code blocks (\\\`\\\`\\\`language ... \\\`\\\`\\\`).
-- For ready-to-copy text requested by the user (emails, WhatsApp messages, captions, bios, cover letters, prompts): wrap inside :::copy Short Title\\n...\\n:::
-- For step-by-step math solutions: wrap inside :::math Short Title\\n...\\nFinal Answer: ...\\n::: (still NO LaTeX, plain math text only).
-- For important tips, takeaways, or warnings: wrap inside :::tip Short Title\\n...\\n::: or :::warning Short Title\\n...\\n:::
-- For shayari, quotes, or poems: wrap inside :::quote Short Title\\n...\\n:::
-- For comparisons or structured data: use a clean Markdown table (| Col 1 | Col 2 |).`
+      `Smart UI Boxes (use only when helpful):
+- Code/Commands: fenced code block (\`\`\`lang ... \`\`\`)
+- Ready-to-copy text (emails, messages, captions, prompts): :::copy Title\\n...\\n:::
+- Step-by-step math: :::math Title\\n...\\nFinal Answer: ...\\n:::
+- Tips/Warnings: :::tip Title\\n...\\n::: or :::warning Title\\n...\\n:::
+- Quotes/Shayari: :::quote Title\\n...\\n:::
+- Comparisons: Markdown table (| Col 1 | Col 2 |)`
     );
   }
 
@@ -884,7 +796,7 @@ function buildModularSystemPrompt({
     );
   }
 
-  if (customKnowledge && (!intent.isGreetingOrShort || intent.needsAboutBio)) {
+  if (customKnowledge && intent.needsAboutBio) {
     lines.push(`ABOUT VIKASH (VERIFIED):\n${customKnowledge.aboutMe || ''}`);
     if (Array.isArray(customKnowledge.education)) {
       const compactEdu = customKnowledge.education
@@ -893,7 +805,7 @@ function buildModularSystemPrompt({
             `- ${e.level}: ${e.course} @ ${e.institute} (${e.passingYear || e.duration || ''}${e.percentage ? `, ${e.percentage}` : ''})`
         )
         .join('\n');
-      lines.push(`EDUCATION (VERIFIED):\n${compactEdu}`);
+      lines.push(`EDUCATION:\n${compactEdu}`);
     }
     if (Array.isArray(customKnowledge.trainingsAndAwards)) {
       const compactTrainings = customKnowledge.trainingsAndAwards
@@ -902,30 +814,24 @@ function buildModularSystemPrompt({
             `- ${t.title} @ ${t.organization} (${t.when || t.duration})${t.award ? ` — Award: ${t.award}` : ''}`
         )
         .join('\n');
-      lines.push(`TRAININGS, CERTIFICATES & AWARDS (VERIFIED):\n${compactTrainings}`);
+      lines.push(`TRAININGS & AWARDS:\n${compactTrainings}`);
     }
     if (Array.isArray(customKnowledge.skills)) {
-      lines.push(`SKILLS (VERIFIED): ${customKnowledge.skills.join(', ')}`);
+      lines.push(`SKILLS: ${customKnowledge.skills.join(', ')}`);
     }
     if (Array.isArray(customKnowledge.highlights)) {
-      lines.push(`HIGHLIGHTS (VERIFIED):\n- ${customKnowledge.highlights.join('\n- ')}`);
+      lines.push(`HIGHLIGHTS:\n- ${customKnowledge.highlights.join('\n- ')}`);
     }
   }
 
-  if (
-    !intent.isGreetingOrShort &&
-    Array.isArray(liveSupabaseNotes) &&
-    liveSupabaseNotes.length > 0
-  ) {
+  if (!intent.isGreetingOrShort && Array.isArray(liveSupabaseNotes) && liveSupabaseNotes.length > 0) {
     const formattedNotes = liveSupabaseNotes
       .map((n) => {
         const timeTag = formatNoteRelativeAge(n.created_at);
-        return `- [${timeTag ? `${timeTag} | ` : ''}Category: ${n.category || 'General'}]: ${n.note_text}`;
+        return `- [${timeTag ? `${timeTag} | ` : ''}${n.category || 'General'}]: ${n.note_text}`;
       })
       .join('\n');
-    lines.push(
-      `LIVE NOTES ADDED BY VIKASH (Compare each note's "Saved on" date against TODAY'S DATE "${ist.dateStr}" — if a note mentions an event/exam/month that has already passed as of today, treat it as a PAST update from that date, NOT as something happening right now!):\n${formattedNotes}`
-    );
+    lines.push(`LIVE NOTES BY VIKASH (Compare note dates with ${ist.dateStr}):\n${formattedNotes}`);
   }
 
   if (intent.needsGitHub) {
@@ -945,7 +851,7 @@ function buildModularSystemPrompt({
   if (intent.needsInstagramStats) {
     const igSummary = igData
       ? formatInstagramSummaryForPrompt(igData, userMessage)
-      : 'Instagram Graph API is not connected yet (tell the user politely that live Instagram stats will appear once IG token is connected, and share the Instagram profile link if available).';
+      : 'Instagram Graph API is not connected yet.';
     lines.push(`INSTAGRAM DATA (LIVE):\n${igSummary}`);
   }
 
@@ -972,12 +878,9 @@ function buildModularSystemPrompt({
       .map(([k, v]) => `- ${k}: ${v}`)
       .join('\n');
 
-    lines.push(`VERIFIED LINKS (Only share URLs listed here for Vikash):\n${availableLinks}`);
+    lines.push(`VERIFIED LINKS FOR VIKASH:\n${availableLinks}`);
   }
 
-  lines.push(
-    `Always finish your thoughts/sentences completely (never cut off mid-sentence). Keep replies clear and well-structured. If the visitor asks for ONLY the latest/last project or one specific project, answer ONLY about that requested project — do not list other unrelated projects unless asked.`
-  );
   return lines.join('\n\n');
 }
 
@@ -1114,19 +1017,21 @@ function buildGracefulOfflineReply(message) {
   return '';
 }
 
+/**
+ * Simple, predictable model stream: Primary -> Fast Backup (No multi-wave over-engineering)
+ */
 async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
   const cleanKey = String(apiKey || '').trim();
-  const models = await getCandidateModels(cleanKey);
+  const candidates = getOrderedCandidateModels();
   const errors = [];
   const failedThisTurn = new Set();
-  const transient503Models = [];
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  const attemptSingleModel = async (modelName, withSearch, timeoutMs) => {
+  for (const modelName of candidates.slice(0, 3)) {
     const isGemma = modelName.toLowerCase().includes('gemma');
+    const withSearch = Boolean(useSearch && !isGemma);
+    const timeoutMs = withSearch ? 5500 : 4500;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const payload = isGemma
       ? {
@@ -1146,9 +1051,12 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
           }
         };
 
-    if (withSearch && !isGemma) {
+    if (withSearch) {
       payload.tools = [{ google_search: {} }];
     }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const res = await fetch(endpoint, {
@@ -1164,76 +1072,34 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
 
       if (res.ok && res.body) {
         cachedWorkingModel = modelName;
-        return { ok: true, response: res, modelUsed: modelName, controller };
+        return { ok: true, response: res, modelUsed: modelName, failedThisTurn };
       }
 
       const errTxt = await res.text().catch(() => '');
-      errors.push(`${modelName}[search=${withSearch}](${res.status}): ${errTxt.slice(0, 80)}`);
+      errors.push(`${modelName}(${res.status}): ${errTxt.slice(0, 80)}`);
 
-      if (res.status === 404) {
-        notFoundModels.add(modelName);
-        failedThisTurn.add(modelName);
-      } else if (res.status === 429) {
-        markModelCooldown(modelName, 60000);
-        failedThisTurn.add(modelName);
-      } else if (res.status === 503) {
-        transient503Models.push(modelName);
-      } else if (res.status === 400 || res.status === 500) {
-        failedThisTurn.add(modelName);
-      }
-      if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      throw new Error(`HTTP ${res.status}`);
-    } catch (err) {
-      clearTimeout(timer);
-      if (err?.name === 'AbortError') {
-        errors.push(`${modelName}[search=${withSearch}]: timeout`);
-      }
+      if (res.status === 404) notFoundModels.add(modelName);
+      if (res.status === 429) markModelCooldown(modelName, 60000);
       failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      throw err;
+    } catch (err) {
+      clearTimeout(timer);
+      errors.push(`${modelName}: ${err?.name === 'AbortError' ? 'timeout' : err?.message}`);
+      failedThisTurn.add(modelName);
+      if (cachedWorkingModel === modelName) cachedWorkingModel = null;
     }
-  };
-
-  const wave1 = models.slice(0, 2);
-  if (wave1.length > 0) {
-    try {
-      const winner = await Promise.any(
-        wave1.map((m) => attemptSingleModel(m, useSearch && !m.includes('gemma'), useSearch ? 6500 : 4500))
-      );
-      return { ok: true, response: winner.response, modelUsed: winner.modelUsed, failedThisTurn };
-    } catch {}
   }
 
-  const wave2 = [...new Set(['gemma-3-27b-it', 'gemma-3-12b-it', ...models.slice(2)])].filter(
-    (m) => !wave1.includes(m) && !failedThisTurn.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
-  );
-  if (wave2.length > 0) {
-    try {
-      const winner2 = await Promise.any(
-        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, 5000))
-      );
-      return { ok: true, response: winner2.response, modelUsed: winner2.modelUsed, failedThisTurn };
-    } catch {}
-  }
-
-  return { ok: false, errorText: errors.join(' | '), failedThisTurn, transient503Models };
+  return { ok: false, errorText: errors.join(' | '), failedThisTurn };
 }
 
 async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipModels = new Set()) {
   const cleanKey = String(apiKey || '').trim();
-  const allModels = await getCandidateModels(cleanKey);
-  const prioritizedPool = [
-    ...new Set(['gemma-3-27b-it', 'gemma-3-12b-it', ...allModels])
-  ].filter(
-    (m) => !skipModels.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
-  );
-  const pool =
-    prioritizedPool.length > 0
-      ? prioritizedPool
-      : ['gemma-3-27b-it', 'gemma-3-12b-it', 'gemini-flash-latest'];
+  const pool = getOrderedCandidateModels().filter((m) => !skipModels.has(m));
+  const candidates = pool.length > 0 ? pool : ['gemma-3-27b-it', 'gemini-flash-latest'];
   const errors = [];
 
-  for (const modelName of pool.slice(0, 3)) {
+  for (const modelName of candidates.slice(0, 2)) {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
     const payload = isGemma
@@ -1262,7 +1128,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
           },
           body: JSON.stringify(payload)
         },
-        7500
+        7000
       );
 
       if (res.ok) {
@@ -1279,7 +1145,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
         }
       } else {
         const errTxt = await res.text().catch(() => '');
-        errors.push(`rescue-${modelName}(${res.status}): ${errTxt.slice(0, 90)}`);
+        errors.push(`rescue-${modelName}(${res.status}): ${errTxt.slice(0, 80)}`);
         if (res.status === 404) notFoundModels.add(modelName);
         if (res.status === 429) markModelCooldown(modelName, 45000);
       }
@@ -1299,32 +1165,14 @@ export default async (req) => {
     if (req.method === 'GET') {
       const url = new URL(req.url);
 
-      if (url.searchParams.get('health') === '1' || url.searchParams.get('test_db') === '1') {
+      // Safe read-only health check (unauthenticated ?test_db=1 write removed for security)
+      if (url.searchParams.get('health') === '1') {
         const { url: sbUrl, keys: sbKeys } = getSupabaseCredentials();
-        const isTestWrite = url.searchParams.get('test_db') === '1';
-        let writeResult = null;
-
-        if (isTestWrite) {
-          writeResult = await saveChatTurnToSupabase({
-            sessionId: 'TEST-DIAGNOSTIC',
-            visitorName: 'Diagnostic Test',
-            deviceInfo: 'Browser Test',
-            city: 'Patna',
-            history: [],
-            userMsg: 'Test message',
-            botReply: 'Supabase write test OK'
-          });
-        }
-
         return jsonResponse(200, {
           ok: true,
           hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
-          supabaseUrl: sbUrl,
-          hasSecretKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
-          hasPublishableKey: Boolean(process.env.SUPABASE_ANON_KEY),
           supabaseConfigured: Boolean(sbUrl && sbKeys.length > 0),
-          cachedWorkingModel,
-          writeResult
+          cachedWorkingModel
         });
       }
 
@@ -1390,6 +1238,7 @@ export default async (req) => {
     const chatMode = String(body.chatMode || 'default');
     const isLiveCall = Boolean(body.isLiveCall);
     const intent = classifyUserIntent(userMessage, chatMode);
+
     const [ghData, igData, fbData, liveSupabaseNotes] = await Promise.all([
       intent.needsGitHub ? fetchGitHubData() : Promise.resolve(cachedGithub),
       intent.needsInstagramStats ? fetchInstagramData() : Promise.resolve(cachedInstagram),
@@ -1406,7 +1255,7 @@ export default async (req) => {
     const effectiveVisitorName =
       detectedName || (body.visitorName && body.visitorName !== 'Visitor' ? body.visitorName : 'Visitor');
 
-    const systemInstruction = buildModularSystemPrompt({
+    const systemInstruction = buildConciseSystemPrompt({
       intent,
       userMessage,
       chatMode,
@@ -1421,6 +1270,7 @@ export default async (req) => {
       clientDevice: body.clientDevice,
       ist
     });
+
     const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
     const contents = buildValidGeminiContents(
       Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
@@ -1446,10 +1296,6 @@ export default async (req) => {
     );
 
     if (!sseResult.ok) {
-      if (Array.isArray(sseResult.transient503Models) && sseResult.transient503Models.length > 0) {
-        await new Promise((r) => setTimeout(r, 750));
-      }
-
       const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, sseResult.failedThisTurn);
       const gracefulText = !rescue.ok ? buildGracefulOfflineReply(userMessage) : '';
       const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
@@ -1595,20 +1441,14 @@ export default async (req) => {
               fullReply = rescue.text;
               sendEvent({ type: 'delta', text: fullReply });
             } else {
-              const rescueAny = await callGeminiBufferedRescue(apiKey, systemInstruction, contents);
-              if (rescueAny.ok && rescueAny.text) {
-                fullReply = rescueAny.text;
-                sendEvent({ type: 'delta', text: fullReply });
-              } else {
-                sendEvent({
-                  type: 'done',
-                  isError: true,
-                  debugError: `Empty stream from ${sseResult.modelUsed} | ${rescue.errorText || ''} | ${rescueAny.errorText || ''}`,
-                  reply: 'Something went wrong, please try again.'
-                });
-                controller.close();
-                return;
-              }
+              sendEvent({
+                type: 'done',
+                isError: true,
+                debugError: `Empty stream from ${sseResult.modelUsed} | ${rescue.errorText || ''}`,
+                reply: 'Something went wrong, please try again.'
+              });
+              controller.close();
+              return;
             }
           }
 

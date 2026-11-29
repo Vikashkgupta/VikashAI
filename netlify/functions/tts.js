@@ -445,7 +445,7 @@ async function synthesizeFishCustomVoice(text, tone, apiKey, voiceId, isHindi = 
   return attemptOnce(isLiveCall ? 7000 : 11000);
 }
 
-async function synthesizeHindiNeuralStream(text) {
+async function synthesizeNeuralFallbackStream(text) {
   const isHindi = detectHindiOrHinglish(text);
   const langCode = isHindi ? 'hi' : 'en';
   const preparedText = isHindi ? prepareTextForHindiTTS(text) : text;
@@ -496,7 +496,7 @@ async function synthesizeHindiNeuralStream(text) {
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
           }
         });
-        if (!res.ok) throw new Error('Hindi TTS chunk failed');
+        if (!res.ok) throw new Error('Neural TTS fallback chunk failed');
         return new Uint8Array(await res.arrayBuffer());
       })
     );
@@ -562,13 +562,13 @@ export default async (req) => {
 
   // 👉 अगर यूज़र ने 'female' (Ananya — Indian Female) चुना है, तो बिना किसी बदलाव के सीधे वही ओरिजिनल आवाज़ चलाएँ
   if (requestedVoice === 'female') {
-    const hindiAudio = await synthesizeHindiNeuralStream(spokenText);
-    if (hindiAudio) {
-      return new Response(hindiAudio, {
+    const fallbackAudio = await synthesizeNeuralFallbackStream(spokenText);
+    if (fallbackAudio) {
+      return new Response(fallbackAudio, {
         status: 200,
         headers: {
           'Content-Type': 'audio/mpeg',
-          'X-Voice-Source': 'hindi-neural-fallback',
+          'X-Voice-Source': 'neural-fallback',
           'X-Selected-Voice': 'female',
           'X-Voice-Mood': tone.mood,
           'X-Playback-Rate': String(tone.playbackRate),
@@ -617,13 +617,13 @@ export default async (req) => {
   }
 
   // 👉 Safe Fallback: अगर उस आवाज़ की Model ID अभी सेट नहीं है या कोटा खत्म है, तो ओरिजिनल इंडियन फीमेल वॉइस चलेगी
-  const hindiAudio = await synthesizeHindiNeuralStream(spokenText);
-  if (hindiAudio) {
-    return new Response(hindiAudio, {
+  const fallbackAudio = await synthesizeNeuralFallbackStream(spokenText);
+  if (fallbackAudio) {
+    return new Response(fallbackAudio, {
       status: 200,
       headers: {
         'Content-Type': 'audio/mpeg',
-        'X-Voice-Source': 'hindi-neural-fallback',
+        'X-Voice-Source': 'neural-fallback',
         'X-Selected-Voice': requestedVoice,
         'X-Voice-Mood': tone.mood,
         'X-Playback-Rate': String(tone.playbackRate),
