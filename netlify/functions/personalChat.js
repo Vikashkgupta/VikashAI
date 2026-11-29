@@ -194,7 +194,6 @@ function classifyUserIntent(message, chatMode = 'default') {
   const asksAboutVikash =
     /vikash|विकास|tumhara|tumhare|aapka|aapke|unka|unke|his|your|portfolio|resume|cv/i.test(m);
 
-  // Trigger GitHub project cards ONLY for Vikash's projects / GitHub / portfolio (NOT generic coding questions)
   const needsGitHub =
     chatMode === 'recruiter' ||
     /github|repo|repository|latest commit|portfolio|resume|cv|kshirsagar|laddu ai|artspot|vikashai|vikashbot/i.test(
@@ -239,7 +238,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     !needsGitHub &&
     !needsInstagramStats &&
     !needsFacebookStats &&
-    /news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|portal|university|ddu|dddugu/i.test(
+    /youtube|यूट्यूब|video|वीडियो|lecture|लेक्चर|tutorial|ट्यूटोरियल|news|ताज़ा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|\blink\b|लिंक|website|वेबसाइट|portal|university|ddu|dddugu/i.test(
       m
     );
 
@@ -556,13 +555,11 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
   );
 
   if (totalFetched > 0) {
-    // 1. Latest 8 posts
     const latestPosts = posts.slice(0, 8);
     sections.push(
       `LATEST POSTS (Post #1 is the newest):\n${latestPosts.map((p) => formatLine(p)).join('\n')}`
     );
 
-    // 2. Oldest overall + Oldest Photo + Oldest Reel
     const oldestOverall = posts[totalFetched - 1];
     const photoPosts = posts.filter((p) => p.type === 'IMAGE' || p.type === 'CAROUSEL_ALBUM');
     const videoPosts = posts.filter((p) => p.type === 'VIDEO');
@@ -580,7 +577,6 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
       highlights.push(formatLine(oldestReel, 'OLDEST REEL/VIDEO'));
     }
 
-    // 3. Most Liked & Most Commented
     const mostLiked = [...posts].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
     const mostCommented = [...posts].sort((a, b) => (b.comments || 0) - (a.comments || 0))[0];
     if (mostLiked) highlights.push(formatLine(mostLiked, 'MOST LIKED POST'));
@@ -590,7 +586,6 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
 
     sections.push(`ARCHIVE HIGHLIGHTS (Across all ${totalFetched} posts):\n${highlights.join('\n')}`);
 
-    // 4. Year-specific posts if user mentions a year like 2022, 2023, 2024, 2025
     const yearMatches = String(userMessage || '').match(/\b(201\d|202\d)\b/g);
     if (yearMatches && yearMatches.length > 0) {
       const uniqueYears = [...new Set(yearMatches)];
@@ -852,7 +847,7 @@ function buildModularSystemPrompt({
     `STRICT IDENTITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Even if a user asks "अपने बारे में बताओ", introduce yourself as Vikash AI (created by Vikash Kumar Gupta) and ALWAYS refer to Vikash in the THIRD PERSON ("विकास", "वे", "उनका") — NEVER say "मेरा जन्म 6 जून को हुआ" or "मेरे दोस्त का नाम आकाश है".`,
     `Style & Script Rules: Friendly, smart, natural conversational Hindi/Hinglish (or pure English if the user asks in English). ALWAYS write Hindi words in clean Devanagari script (e.g., "सबसे बड़ा या सबसे छोटा एलिमेंट ढूँढते हैं") and keep English/technical terms in English script (e.g., "Heap Sort", "Binary Tree", "React", "API"). Strictly use ONLY Devanagari and Latin (English) scripts — NEVER output Urdu, Arabic, or Bengali characters.`,
     `FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.`,
-    `CAPABILITY 1 (UNIVERSAL GENERAL KNOWLEDGE): For ANY general world question (websites/links like DDU Gorakhpur University / AKTU, festivals, coding, study, science, GK, weather, news, math, or everyday advice), ALWAYS answer helpfully using your full general knowledge and Google Search results when available. Write clean URLs directly. For weather questions, if the visitor has not shared GPS location and did not mention a city, ask which city's weather they want (or clearly state you are showing Barabanki's weather by default and ask their city).`,
+    `CAPABILITY 1 (UNIVERSAL GENERAL KNOWLEDGE & LINKS): For ANY general world question (websites/links like DDU Gorakhpur University / AKTU, festivals, coding, study, science, GK, weather, news, math, or everyday advice), ALWAYS answer helpfully using your full general knowledge and Google Search results when available. CRITICAL LINK RULE: Whenever a user asks for a YouTube video, lecture, or tutorial link, NEVER output a YouTube search URL (like youtube.com/results?search_query=...). Always output a SPECIFIC direct video link (like https://www.youtube.com/watch?v=... or https://youtu.be/...) found from Google Search results or verified video knowledge so that the video thumbnail preview loads properly! For weather questions, if the visitor has not shared GPS location and did not mention a city, ask which city's weather they want (or clearly state you are showing Barabanki's weather by default and ask their city).`,
     `CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, and projects — mention personal details (like friend Akash, relationship status, or exams) ONLY when the visitor specifically asks about his personal life, friends, or current status.`,
     `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
   ];
@@ -1031,7 +1026,6 @@ function selectRelevantProjects(message, ghData, intent) {
   if (!intent.needsGitHub || !ghData?.repos?.length) return [];
   const m = String(message || '').toLowerCase();
 
-  // If user asks specifically for only the latest/last project, return only 1 card
   const asksOnlyLatest =
     /(?:last|latest|recent|newest|आखिरी|अंतिम|लेटेस्ट|हालिया|सबसे नया)\s*(?:wala|वाला|project|प्रोजेक्ट|repo)?/i.test(
       m
@@ -1041,7 +1035,6 @@ function selectRelevantProjects(message, ghData, intent) {
     return ghData.repos.slice(0, 1);
   }
 
-  // If user mentions a specific repo name, show only matching repo(s)
   const nameMatches = ghData.repos.filter((r) => m.includes(String(r.name || '').toLowerCase()));
   if (nameMatches.length > 0) {
     return nameMatches.slice(0, 2);
