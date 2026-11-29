@@ -1188,16 +1188,8 @@ export default async (req) => {
 
     const quickFollowUps =
       chatMode === 'recruiter'
-        ? [
-            '🚀 Vikash के Best MERN & AI Projects',
-            '🎓 Education और Technical Skills',
-            '💼 Hire / Internship के लिए Connect करें'
-          ]
-        : [
-            '🚀 Vikash के प्रोजेक्ट्स दिखाओ',
-            '📸 Instagram स्टेटस और पोस्ट लाइक्स बताओ',
-            '🔗 सारे Social Links दो'
-          ];
+        ? ['Best Projects', 'Skills & Education', 'Hire / Connect']
+        : ['Projects', 'Instagram', 'Social Links'];
 
     const sseResult = await openGeminiSSEStream(
       apiKey,

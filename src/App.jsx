@@ -8,10 +8,10 @@ const VIKASH_AVATAR_URL = 'https://github.com/Vikashkgupta.png';
 const FALLBACK_WELCOME = 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?';
 
 const INITIAL_CHIPS = [
-  '🚀 Vikash के प्रोजेक्ट्स दिखाओ',
-  '🎓 Education और Skills बताओ',
-  '📸 Instagram स्टेटस बताओ',
-  '🔗 सारे Social Links दो'
+  'Projects',
+  'Education & Skills',
+  'Instagram',
+  'Social Links'
 ];
 
 const VOICE_OPTIONS = [
@@ -788,7 +788,7 @@ export default function App() {
     } catch {}
     const picked = VOICE_OPTIONS.find((v) => v.id === voiceId);
     if (picked) {
-      showToast(`Voice set: ${picked.label}`);
+      showToast(`Voice: ${picked.label}`);
     }
   };
 
@@ -1002,7 +1002,7 @@ export default function App() {
       }
     ]);
     setChips(INITIAL_CHIPS);
-    showToast('नया चैट शुरू हुआ');
+    showToast('New chat');
     fetchLiveWelcome(id);
   };
 
@@ -1012,7 +1012,7 @@ export default function App() {
       setCopiedMsgId(msgId);
       setTimeout(() => setCopiedMsgId((cur) => (cur === msgId ? null : cur)), 2000);
     } catch {
-      showToast('कॉपी करने में समस्या आई');
+      showToast('Copy failed');
     }
   };
 
@@ -1664,7 +1664,7 @@ export default function App() {
     }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast('Live Voice Call के लिए Chrome ब्राउज़र इस्तेमाल करें');
+      showToast('Use Chrome for Live Call');
       stopLiveCall();
       return;
     }
@@ -1726,7 +1726,7 @@ export default function App() {
 
       recognition.onerror = (event) => {
         if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
-          showToast('माइक की अनुमति (Microphone Permission) दें');
+          showToast('Mic permission required');
           stopLiveCall();
         }
       };
@@ -1764,7 +1764,7 @@ export default function App() {
   const startLiveCall = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast('Live Voice Call के लिए Chrome ब्राउज़र का उपयोग करें');
+      showToast('Use Chrome for Live Call');
       return;
     }
 
@@ -1791,7 +1791,7 @@ export default function App() {
     } catch {}
 
     startLiveRecognition();
-    showToast('Live Call चालू हो गई — बोलिए!');
+    showToast('Live call started');
   };
 
   const stopLiveCall = () => {
@@ -1867,7 +1867,7 @@ export default function App() {
     try {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRecognition) {
-        showToast('वॉइस इनपुट के लिए Chrome ब्राउज़र का उपयोग करें');
+        showToast('Use Chrome for voice input');
         return;
       }
       const recognition = new SpeechRecognition();
@@ -2162,7 +2162,7 @@ export default function App() {
             type="button"
             onClick={handleClearChat}
             className="w-9 h-9 rounded-full flex items-center justify-center text-neutral-600 hover:bg-neutral-100 active:bg-neutral-200 transition-colors"
-            title="नया चैट"
+            title="New chat"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
@@ -2461,11 +2461,11 @@ export default function App() {
               .vk-ring-2 { animation: vkOrbPulseRing 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) 0.9s infinite; }
             `}</style>
 
-            {/* Live Transcript / Status Frosted Pill */}
-            <div className="mb-3 flex flex-col items-center gap-1 max-w-[90%]">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-neutral-100/90 backdrop-blur-md border border-neutral-200/80 text-[11px] font-medium text-neutral-700 shadow-sm">
+            {/* Minimal Calm Status */}
+            <div className="mb-3 flex flex-col items-center gap-1 max-w-[85%]">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-neutral-500">
                 <span
-                  className={`w-2 h-2 rounded-full ${
+                  className={`w-1.5 h-1.5 rounded-full ${
                     isLiveMuted
                       ? 'bg-neutral-400'
                       : liveCallPhase === 'listening'
@@ -2477,17 +2477,17 @@ export default function App() {
                 />
                 <span>
                   {isLiveMuted
-                    ? 'Mic Muted — टैप करके अनम्यूट करें'
+                    ? 'Muted'
                     : liveCallPhase === 'listening'
-                    ? 'सुन रहा हूँ... बोलिए'
+                    ? 'Listening'
                     : liveCallPhase === 'thinking'
-                    ? 'सोच रहा हूँ... (टैप कर रोकें)'
-                    : `${activeVoiceObj.label} बोल रहे हैं • रोकने के लिए टैप करें`}
+                    ? 'Thinking'
+                    : 'Speaking'}
                 </span>
               </div>
               {liveInterimText && !isLiveMuted && (
-                <p className="text-xs text-neutral-500 text-center line-clamp-1 px-3">
-                  “{liveInterimText}”
+                <p className="text-xs text-neutral-400 text-center line-clamp-1 px-3">
+                  {liveInterimText}
                 </p>
               )}
             </div>
@@ -2623,17 +2623,10 @@ export default function App() {
                     }}
                   />
 
-                  {/* Subtle Center Hint on Speaking / Thinking / Muted */}
-                  {(liveCallPhase === 'speaking' || liveCallPhase === 'thinking' || isLiveMuted) && (
-                    <span className="relative z-10 flex flex-col items-center justify-center text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]">
-                      {isLiveMuted ? (
-                        <span className="text-[11px] font-semibold tracking-wide">Muted</span>
-                      ) : (
-                        <>
-                          <span className="w-4 h-4 rounded-sm bg-white/95 shadow-sm mb-1" />
-                          <span className="text-[10px] font-semibold tracking-wide">रोकें</span>
-                        </>
-                      )}
+                  {/* Subtle Center Stop Indicator (No Clutter Text) */}
+                  {(liveCallPhase === 'speaking' || liveCallPhase === 'thinking') && !isLiveMuted && (
+                    <span className="relative z-10 flex items-center justify-center drop-shadow-[0_1px_4px_rgba(0,0,0,0.35)]">
+                      <span className="w-3.5 h-3.5 rounded-[3px] bg-white/90" />
                     </span>
                   )}
                 </button>
@@ -2687,11 +2680,11 @@ export default function App() {
             onChange={(e) => setInput(e.target.value)}
             placeholder={
               isLiveCallActive
-                ? 'Live Call active — speak anytime...'
+                ? 'Live call active...'
                 : isListening
                 ? 'Listening...'
                 : isBusy
-                ? 'Type your next question while waiting...'
+                ? 'Ask anything...'
                 : 'Ask anything...'
             }
             className="flex-1 bg-transparent py-1.5 px-1 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none border-0"
