@@ -384,9 +384,9 @@ function prepareTextForHindiTTS(text) {
     .replace(/\b([a-zA-Z]+)\b/g, (word) => HINGLISH_TO_HINDI_MAP[word.toLowerCase()] || word);
 }
 
-async function synthesizeFishCustomVoice(text, tone, apiKey, voiceId, isHindi = false) {
+async function synthesizeFishCustomVoice(text, tone, apiKey, voiceId, isHindi = false, isLiveCall = false) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8500);
+  const timeoutId = setTimeout(() => controller.abort(), isLiveCall ? 6500 : 8500);
 
   // 👉 Fish Audio में देवनागरी '।' को '. ' करने से वाक्य का ठहराव और उच्चारण ज़्यादा साफ़ निकलता है
   const fishReadyText = isHindi ? String(text || '').replace(/।/g, '. ') : text;
@@ -404,10 +404,10 @@ async function synthesizeFishCustomVoice(text, tone, apiKey, voiceId, isHindi = 
         text: fishReadyText,
         reference_id: voiceId,
         format: 'mp3',
-        mp3_bitrate: 192,
-        chunk_length: tone.chunkLength || 180,
+        mp3_bitrate: isLiveCall ? 128 : 192,
+        chunk_length: isLiveCall ? 120 : tone.chunkLength || 180,
         normalize: true,
-        latency: 'normal',
+        latency: isLiveCall ? 'balanced' : 'normal',
         temperature: tone.temperature,
         top_p: tone.topP,
         prosody: {
@@ -544,6 +544,7 @@ export default async (req) => {
   }
 
   const requestedVoice = String(body.voice || 'vikash').trim().toLowerCase();
+  const isLiveCall = Boolean(body.isLiveCall);
   const isHindiText = detectHindiOrHinglish(spokenText);
   const tone = analyzeConversationalTone(spokenText, isHindiText, requestedVoice);
 
@@ -582,7 +583,8 @@ export default async (req) => {
       tone,
       fishApiKey,
       targetModelId,
-      isHindiText
+      isHindiText,
+      isLiveCall
     );
     fishDebug = fishRes.debug;
     if (fishRes.ok && fishRes.audio) {

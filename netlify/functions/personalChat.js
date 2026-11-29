@@ -674,7 +674,7 @@ function buildModularSystemPrompt({
 
   if (isLiveCall) {
     lines.push(
-      `MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Reply in 2 to 4 short, natural, spoken conversational sentences (just like a real person talking on a phone call). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, crisp, and direct.`
+      `MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Start with a very short, direct first sentence (5 to 8 words) so voice playback begins immediately, followed by 1 to 2 crisp conversational sentences (2 to 3 short sentences total). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, fast, and natural.`
     );
   } else {
     lines.push(
@@ -870,13 +870,13 @@ function buildGracefulOfflineReply(message) {
   }
   return '';
 }
-
-async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false) {
+async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
   const cleanKey = String(apiKey || '').trim();
   const models = await getCandidateModels(cleanKey);
   const errors = [];
   const failedThisTurn = new Set();
   const transient503Models = [];
+  const maxTokens = isLiveCall ? 420 : 4096;
 
   const attemptSingleModel = async (modelName, withSearch, timeoutMs) => {
     const isGemma = modelName.toLowerCase().includes('gemma');
@@ -891,14 +891,14 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
             { role: 'model', parts: [{ text: 'Understood.' }] },
             ...contents
           ],
-          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+          generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
         }
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
           generationConfig: {
             temperature: withSearch ? 0.25 : 0.45,
-            maxOutputTokens: 4096
+            maxOutputTokens: maxTokens
           }
         };
 
@@ -1175,16 +1175,16 @@ export default async (req) => {
       clientDevice: body.clientDevice,
       ist
     });
-
-    const historyLimit = intent.isGreetingOrShort ? 4 : 6;
+    const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
     const contents = buildValidGeminiContents(
       Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
       userMessage
     );
 
-    const actionButtons = intent.needsSocialLinks ? selectContextActionButtons(userMessage, socialLinks) : [];
-    const recommendedProjects = selectRelevantProjects(userMessage, ghData, intent);
-    const showLeadCard = intent.needsHiringLead;
+    const actionButtons =
+      !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(userMessage, socialLinks) : [];
+    const recommendedProjects = !isLiveCall ? selectRelevantProjects(userMessage, ghData, intent) : [];
+    const showLeadCard = !isLiveCall && intent.needsHiringLead;
 
     const quickFollowUps =
       chatMode === 'recruiter'
@@ -1199,7 +1199,13 @@ export default async (req) => {
             '🔗 सारे Social Links दो'
           ];
 
-    const sseResult = await openGeminiSSEStream(apiKey, systemInstruction, contents, intent.needsGoogleSearch);
+    const sseResult = await openGeminiSSEStream(
+      apiKey,
+      systemInstruction,
+      contents,
+      intent.needsGoogleSearch,
+      isLiveCall
+    );
 
     if (!sseResult.ok) {
       if (Array.isArray(sseResult.transient503Models) && sseResult.transient503Models.length > 0) {

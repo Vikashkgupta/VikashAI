@@ -85,6 +85,54 @@ function splitTextIntoSpeechChunks(text, maxLen = 230) {
   return chunks;
 }
 
+function cleanTextForSpeech(text) {
+  return String(text || '')
+    .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')
+    .replace(/^:::(?:copy|math|tip|warning|note|quote)[^\n]*$/gim, ' ')
+    .replace(/^:::\s*$/gm, ' ')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|tel:|mailto:)[^)]+\)/gi, '$1')
+    .replace(/(?:https?:\/\/|www\.|tel:|mailto:)\S+/gi, ' ')
+    .replace(
+      /\b[a-z0-9-]{2,}(?:\.[a-z0-9-]{2,})+\.(?:ac\.in|edu\.in|gov\.in|org\.in|com|in|org|net|io|app)(?:\/\S*)?/gi,
+      ' '
+    )
+    .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, ' ')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, ' ')
+    .replace(/\\(?:text|mathbf|frac|times)\b/g, ' ')
+    .replace(/[*_`~>•|$\\{}]/g, ' ')
+    .replace(/^-{3,}$/gm, ' ')
+    .replace(/#{1,6}\s+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractNextSpokenSentence(buffer) {
+  const s = String(buffer || '');
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '।' || ch === '!' || ch === '?' || ch === '\n') {
+      const next = s[i + 1];
+      if (!next || /\s/.test(next)) {
+        const sentence = s.slice(0, i + 1).trim();
+        if (sentence.length >= 6) {
+          return { sentence, rest: s.slice(i + 1).trimStart() };
+        }
+      }
+    } else if (ch === '.') {
+      const prev = s[i - 1] || '';
+      const next = s[i + 1] || '';
+      // दशमलव (84.3) या B.Tech जैसे शब्दों पर न तोड़ें
+      if (!/\d/.test(prev) && (!next || /\s/.test(next))) {
+        const sentence = s.slice(0, i + 1).trim();
+        if (sentence.length >= 12) {
+          return { sentence, rest: s.slice(i + 1).trimStart() };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function ActionChipIcon({ type }) {
   switch (type) {
     case 'GITHUB':
@@ -675,7 +723,8 @@ export default function App() {
   const liveSilenceTimerRef = useRef(null);
   const liveRestartTimerRef = useRef(null);
   const liveBufferTextRef = useRef('');
-  const liveSpeakingStartedAtRef = useRef(0);
+  const liveLastAiTextRef = useRef('');
+  const liveSpokeEndedAtRef = useRef(0);
   const wakeLockRef = useRef(null);
   const selectedVoiceRef = useRef(selectedVoice);
   const messagesRef = useRef(messages);
@@ -988,14 +1037,14 @@ export default function App() {
     setSpeakingMsgId(null);
     setLoadingAudioMsgId(null);
   };
-
-  const fetchTtsChunk = async (chunkText, signal, voiceKey) => {
-    const cacheKey = `${voiceKey}::${chunkText}`;
+  const fetchTtsChunk = async (chunkText, signal, voiceKey, options = {}) => {
+    const isLive = Boolean(options.isLiveCall);
+    const cacheKey = `${voiceKey}::${isLive ? 'live' : 'std'}::${chunkText}`;
     const cached = audioCacheRef.current.get(cacheKey);
     if (cached) return cached;
 
     const localCtrl = new AbortController();
-    const timer = setTimeout(() => localCtrl.abort(), 11500);
+    const timer = setTimeout(() => localCtrl.abort(), isLive ? 8000 : 11500);
     const onOuterAbort = () => localCtrl.abort();
     if (signal) signal.addEventListener('abort', onOuterAbort, { once: true });
 
@@ -1004,7 +1053,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: localCtrl.signal,
-        body: JSON.stringify({ text: chunkText, voice: voiceKey })
+        body: JSON.stringify({ text: chunkText, voice: voiceKey, isLiveCall: isLive })
       });
       clearTimeout(timer);
 
@@ -1166,24 +1215,7 @@ export default function App() {
     stopAllAudio();
     if (isCurrentlyActive && !options.forcePlay) return;
 
-    const clean = String(text || '')
-      .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')
-      .replace(/^:::(?:copy|math|tip|warning|note|quote)[^\n]*$/gim, ' ')
-      .replace(/^:::\s*$/gm, ' ')
-      .replace(/\[([^\]]+)\]\((?:https?:\/\/|tel:|mailto:)[^)]+\)/gi, '$1')
-      .replace(/(?:https?:\/\/|www\.|tel:|mailto:)\S+/gi, ' ')
-      .replace(
-        /\b[a-z0-9-]{2,}(?:\.[a-z0-9-]{2,})+\.(?:ac\.in|edu\.in|gov\.in|org\.in|com|in|org|net|io|app)(?:\/\S*)?/gi,
-        ' '
-      )
-      .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, ' ')
-      .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, ' ')
-      .replace(/\\(?:text|mathbf|frac|times)\b/g, ' ')
-      .replace(/[*_`~>•|$\\{}]/g, ' ')
-      .replace(/^-{3,}$/gm, ' ')
-      .replace(/#{1,6}\s+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const clean = cleanTextForSpeech(text);
     if (!clean) return;
 
     const chunks = splitTextIntoSpeechChunks(clean, 230);
@@ -1256,9 +1288,10 @@ export default function App() {
 
     try {
       const clientDevice = await getDeviceContext();
+      const historySliceCount = options.isLiveCall ? -4 : -8;
       const historyPayload = (messagesRef.current || [])
         .filter((m) => !m.isError && m.text)
-        .slice(-8)
+        .slice(historySliceCount)
         .map((m) => ({ role: m.sender === 'user' ? 'user' : 'model', text: m.text }));
 
       const res = await fetch(CHAT_API, {
@@ -1317,6 +1350,58 @@ export default function App() {
       let fullText = '';
       let donePayload = null;
 
+      // 👉 Live Call Sentence-by-Sentence Streaming Audio Queue (पहला वाक्य आते ही तुरंत बोलना शुरू!)
+      const isLiveStreamingVoice = Boolean(options.isLiveCall);
+      let livePlayToken = 0;
+      let liveTtsCtrl = null;
+      let liveAudioChain = Promise.resolve();
+      let pendingSpeechBuf = '';
+      let liveQueuedCount = 0;
+      const liveVoiceId = selectedVoiceRef.current || selectedVoice;
+
+      if (isLiveStreamingVoice) {
+        stopAllAudio();
+        livePlayToken = ttsPlayTokenRef.current;
+        liveTtsCtrl = new AbortController();
+        ttsAbortRef.current = liveTtsCtrl;
+      }
+
+      const enqueueLiveSentence = (rawSentence) => {
+        if (!isLiveStreamingVoice || ttsPlayTokenRef.current !== livePlayToken) return;
+        const cleanedSentence = cleanTextForSpeech(rawSentence);
+        if (!cleanedSentence) return;
+
+        const subChunks = splitTextIntoSpeechChunks(cleanedSentence, 180);
+        for (const chunk of subChunks) {
+          if (ttsPlayTokenRef.current !== livePlayToken) break;
+          liveQueuedCount += 1;
+          // तुरंत बैकग्राउंड में Fish Audio / TTS फेच शुरू करें (Parallel Prefetch)
+          const fetchPromise = fetchTtsChunk(chunk, liveTtsCtrl.signal, liveVoiceId, {
+            isLiveCall: true
+          });
+
+          liveAudioChain = liveAudioChain.then(async () => {
+            if (ttsPlayTokenRef.current !== livePlayToken || !liveCallActiveRef.current) return;
+            const audioEntry = await fetchPromise;
+            if (ttsPlayTokenRef.current !== livePlayToken || !liveCallActiveRef.current) return;
+
+            if (liveCallPhaseRef.current !== 'speaking') {
+              setLivePhase('speaking');
+            }
+            setSpeakingMsgId(botMsgId);
+
+            if (audioEntry) {
+              const playStatus = await playAudioBlobPromise(audioEntry, livePlayToken);
+              if (playStatus === 'error' && ttsPlayTokenRef.current === livePlayToken) {
+                await speakChunkWithBrowserFallback(chunk, livePlayToken);
+              }
+            } else {
+              await speakChunkWithBrowserFallback(chunk, livePlayToken);
+            }
+          });
+        }
+      };
+
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -1334,6 +1419,16 @@ export default function App() {
             if (evt.type === 'delta' && evt.text) {
               fullText += evt.text;
               setMessages((prev) => prev.map((m) => (m.id === botMsgId ? { ...m, text: fullText } : m)));
+
+              if (isLiveStreamingVoice && ttsPlayTokenRef.current === livePlayToken) {
+                pendingSpeechBuf += evt.text;
+                let extracted = extractNextSpokenSentence(pendingSpeechBuf);
+                while (extracted) {
+                  enqueueLiveSentence(extracted.sentence);
+                  pendingSpeechBuf = extracted.rest;
+                  extracted = extractNextSpokenSentence(pendingSpeechBuf);
+                }
+              }
             } else if (evt.type === 'done') {
               donePayload = evt;
             }
@@ -1394,6 +1489,26 @@ export default function App() {
         if (Array.isArray(donePayload?.quickFollowUps) && donePayload.quickFollowUps.length > 0) {
           setChips(donePayload.quickFollowUps);
         }
+
+        if (isLiveStreamingVoice) {
+          if (pendingSpeechBuf.trim() && ttsPlayTokenRef.current === livePlayToken) {
+            enqueueLiveSentence(pendingSpeechBuf.trim());
+            pendingSpeechBuf = '';
+          }
+          await liveAudioChain;
+          if (ttsPlayTokenRef.current === livePlayToken) {
+            setSpeakingMsgId(null);
+            setLoadingAudioMsgId(null);
+            ttsAbortRef.current = null;
+          }
+          return {
+            ok: true,
+            msgId: botMsgId,
+            text: finalReplyText,
+            alreadySpoken: liveQueuedCount > 0
+          };
+        }
+
         return { ok: true, msgId: botMsgId, text: finalReplyText };
       }
     } catch (err) {
@@ -1478,7 +1593,8 @@ export default function App() {
 
   const handleLiveCallTurn = async (spokenPrompt) => {
     if (!liveCallActiveRef.current || !spokenPrompt) return;
-    clearLiveTimers();
+    // 👉 AI के सोचने और बोलने के दौरान माइक बंद रखें ताकि वह अपनी ही आवाज़ न सुने
+    stopLiveRecognition();
     liveBufferTextRef.current = '';
     setLiveInterimText('');
     setLivePhase('thinking');
@@ -1487,19 +1603,65 @@ export default function App() {
     if (!liveCallActiveRef.current) return;
 
     if (result?.ok && result.text) {
-      liveSpeakingStartedAtRef.current = Date.now();
-      setLivePhase('speaking');
-      await handleSpeakMessage(result.msgId, result.text, { forcePlay: true });
-      if (liveCallActiveRef.current && liveCallPhaseRef.current === 'speaking') {
-        setLivePhase('listening');
+      liveLastAiTextRef.current = String(result.text || '').toLowerCase();
+
+      // अगर स्ट्रीमिंग के दौरान वाक्य पहले ही नहीं बोले गए हों, तभी पूरा जवाब बोलें
+      if (!result.alreadySpoken) {
+        setLivePhase('speaking');
+        await handleSpeakMessage(result.msgId, result.text, { forcePlay: true });
+      }
+      liveSpokeEndedAtRef.current = Date.now();
+
+      if (
+        liveCallActiveRef.current &&
+        (liveCallPhaseRef.current === 'speaking' || liveCallPhaseRef.current === 'thinking')
+      ) {
+        // 250ms फास्ट कूलडाउन + Echo-Guard ताकि स्पीकर शांत होते ही तुरंत माइक चालू हो
+        liveRestartTimerRef.current = setTimeout(() => {
+          if (
+            liveCallActiveRef.current &&
+            (liveCallPhaseRef.current === 'speaking' || liveCallPhaseRef.current === 'thinking')
+          ) {
+            setLivePhase('listening');
+            if (!isLiveMutedRef.current) {
+              startLiveRecognition();
+            }
+          }
+        }, 250);
       }
     } else if (liveCallActiveRef.current && liveCallPhaseRef.current === 'thinking') {
       setLivePhase('listening');
+      if (!isLiveMutedRef.current) {
+        startLiveRecognition();
+      }
     }
   };
 
+  const isLikelyAiEcho = (spokenText) => {
+    const elapsed = Date.now() - liveSpokeEndedAtRef.current;
+    if (elapsed > 2500 || !liveLastAiTextRef.current) return false;
+    const cleanSpoken = String(spokenText || '')
+      .toLowerCase()
+      .replace(/[।.,!?'"()-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanSpoken) return true;
+    if (liveLastAiTextRef.current.includes(cleanSpoken)) return true;
+
+    const spokenWords = cleanSpoken.split(' ').filter((w) => w.length > 1);
+    if (spokenWords.length === 0) return false;
+    const matchCount = spokenWords.filter((w) => liveLastAiTextRef.current.includes(w)).length;
+    return matchCount / spokenWords.length >= 0.7;
+  };
+
   const startLiveRecognition = () => {
-    if (!liveCallActiveRef.current || isLiveMutedRef.current) return;
+    if (
+      !liveCallActiveRef.current ||
+      isLiveMutedRef.current ||
+      liveCallPhaseRef.current !== 'listening'
+    ) {
+      return;
+    }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       showToast('Live Voice Call के लिए Chrome ब्राउज़र इस्तेमाल करें');
@@ -1517,59 +1679,49 @@ export default function App() {
       liveRecognitionRef.current = recognition;
 
       recognition.onresult = (event) => {
-        if (!liveCallActiveRef.current || isLiveMutedRef.current) return;
+        if (
+          !liveCallActiveRef.current ||
+          isLiveMutedRef.current ||
+          liveCallPhaseRef.current !== 'listening'
+        ) {
+          return;
+        }
 
-        let newlyFinal = '';
-        let currentInterim = '';
-
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const transcript = String(event.results[i][0]?.transcript || '').trim();
-          if (!transcript) continue;
-          if (event.results[i].isFinal) {
-            newlyFinal = (newlyFinal + ' ' + transcript).trim();
-          } else {
-            currentInterim = (currentInterim + ' ' + transcript).trim();
+        // 👉 Android Chrome/Brave में continuous=true पर डुप्लीकेट टेक्स्ट रोकने के लिए
+        // हर बार event.results को शुरू से साफ़ तरीके से जोड़ें
+        const segments = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          const seg = String(event.results[i][0]?.transcript || '').trim();
+          if (!seg) continue;
+          const prev = segments[segments.length - 1];
+          if (prev && (prev === seg || seg.startsWith(prev))) {
+            segments[segments.length - 1] = seg;
+          } else if (!prev || !prev.endsWith(seg)) {
+            segments.push(seg);
           }
         }
 
-        const freshSpoken = (newlyFinal + ' ' + currentInterim).trim();
-        if (!freshSpoken) return;
+        const combinedDraft = segments.join(' ').replace(/\s+/g, ' ').trim();
+        if (!combinedDraft || isLikelyAiEcho(combinedDraft)) return;
 
-        // Instant Barge-In: अगर AI बोल रहा है और यूज़र बीच में बोल दे, तो AI तुरंत रुककर नई बात सुनेगा
-        if (liveCallPhaseRef.current === 'speaking') {
-          const elapsedSinceSpeak = Date.now() - liveSpeakingStartedAtRef.current;
-          if (elapsedSinceSpeak < 650 || freshSpoken.length < 2) return;
-          stopAllAudio();
-          liveBufferTextRef.current = '';
-          setLivePhase('listening');
-        } else if (liveCallPhaseRef.current === 'thinking') {
-          if (freshSpoken.length < 3) return;
-          handleStopGenerating();
-          liveBufferTextRef.current = '';
-          setLivePhase('listening');
-        }
-
-        if (newlyFinal) {
-          liveBufferTextRef.current = (liveBufferTextRef.current + ' ' + newlyFinal).trim();
-        }
-
-        const combinedDraft = (liveBufferTextRef.current + ' ' + currentInterim).trim();
+        liveBufferTextRef.current = combinedDraft;
         setLiveInterimText(combinedDraft);
 
         if (liveSilenceTimerRef.current) {
           clearTimeout(liveSilenceTimerRef.current);
         }
-        // 1.5 सेकंड बोलना रुकते ही अपने-आप AI को भेज देगा
+        // 0.85 सेकंड बोलना रुकते ही तुरंत AI को भेज देगा (Fast Call Mode)
         liveSilenceTimerRef.current = setTimeout(() => {
-          const promptToSend = (liveBufferTextRef.current + ' ' + currentInterim).trim();
+          const promptToSend = liveBufferTextRef.current.trim();
           if (
             promptToSend &&
+            !isLikelyAiEcho(promptToSend) &&
             liveCallActiveRef.current &&
             liveCallPhaseRef.current === 'listening'
           ) {
             handleLiveCallTurn(promptToSend);
           }
-        }, 1500);
+        }, 850);
       };
 
       recognition.onerror = (event) => {
@@ -1580,9 +1732,17 @@ export default function App() {
       };
 
       recognition.onend = () => {
-        if (liveCallActiveRef.current && !isLiveMutedRef.current) {
+        if (
+          liveCallActiveRef.current &&
+          !isLiveMutedRef.current &&
+          liveCallPhaseRef.current === 'listening'
+        ) {
           liveRestartTimerRef.current = setTimeout(() => {
-            if (liveCallActiveRef.current && !isLiveMutedRef.current) {
+            if (
+              liveCallActiveRef.current &&
+              !isLiveMutedRef.current &&
+              liveCallPhaseRef.current === 'listening'
+            ) {
               startLiveRecognition();
             }
           }, 250);
@@ -1591,7 +1751,11 @@ export default function App() {
 
       recognition.start();
     } catch {
-      if (liveCallActiveRef.current && !isLiveMutedRef.current) {
+      if (
+        liveCallActiveRef.current &&
+        !isLiveMutedRef.current &&
+        liveCallPhaseRef.current === 'listening'
+      ) {
         liveRestartTimerRef.current = setTimeout(() => startLiveRecognition(), 500);
       }
     }
@@ -1666,15 +1830,40 @@ export default function App() {
     liveBufferTextRef.current = '';
     setLiveInterimText('');
     setLivePhase('listening');
+    if (!isLiveMutedRef.current) {
+      setTimeout(() => {
+        if (liveCallActiveRef.current && liveCallPhaseRef.current === 'listening') {
+          startLiveRecognition();
+        }
+      }, 150);
+    }
   };
 
-  useEffect(() => {
-    return () => {
-      stopLiveCall();
-    };
-  }, []);
+  const handleOrbTap = () => {
+    if (!liveCallActiveRef.current) return;
+    // अगर म्यूट है तो टैप करने पर अनम्यूट होकर सुनने लगे
+    if (isLiveMutedRef.current) {
+      toggleLiveMute();
+      return;
+    }
+    // अगर AI बोल रहा है या सोच रहा है तो तुरंत Interrupt करके सुनना शुरू करे
+    if (liveCallPhaseRef.current === 'speaking' || liveCallPhaseRef.current === 'thinking') {
+      handleManualInterrupt();
+      return;
+    }
+    // अगर यूज़र ने कुछ बोल दिया है और इंतज़ार नहीं करना चाहता, तो टैप पर तुरंत भेज दे
+    const pendingPrompt = liveBufferTextRef.current.trim();
+    if (pendingPrompt && !isLikelyAiEcho(pendingPrompt)) {
+      clearLiveTimers();
+      handleLiveCallTurn(pendingPrompt);
+    }
+  };
 
   const handleVoiceInput = () => {
+    if (isLiveCallActive) {
+      handleOrbTap();
+      return;
+    }
     try {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRecognition) {
@@ -1686,13 +1875,10 @@ export default function App() {
       recognition.interimResults = false;
       setIsListening(true);
       recognition.onresult = (e) => {
-        const spoken = e.results[0][0].transcript;
+        const spoken = String(e.results[0][0].transcript || '').trim();
         setIsListening(false);
-        setInput(spoken);
-        if (!isBusy) {
-          sendMessage(spoken);
-        } else {
-          showToast('जवाब पूरा होते ही Send दबाएँ');
+        if (spoken) {
+          setInput(spoken);
         }
       };
       recognition.onerror = () => setIsListening(false);
@@ -2240,55 +2426,87 @@ export default function App() {
 
       <footer className="flex-none px-3 sm:px-4 pt-2 pb-4 bg-white max-w-3xl w-full mx-auto space-y-2">
         {isLiveCallActive && (
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-neutral-900 text-white shadow-lg">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                  isLiveMuted
-                    ? 'bg-neutral-400'
-                    : liveCallPhase === 'listening'
-                    ? 'bg-emerald-400 animate-pulse'
-                    : liveCallPhase === 'thinking'
-                    ? 'bg-amber-400 animate-pulse'
-                    : 'bg-sky-400 animate-ping'
-                }`}
-              />
-              <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">
+          <div className="relative flex flex-col items-center justify-center pt-2 pb-3 select-none">
+            <style>{`
+              @keyframes vkOrbFloat {
+                0%, 100% { transform: translateY(0px) scale(1); }
+                50% { transform: translateY(-4px) scale(1.025); }
+              }
+              @keyframes vkCloudDriftA {
+                0% { transform: translate(-18%, -12%) rotate(0deg) scale(1.05); }
+                50% { transform: translate(16%, 10%) rotate(180deg) scale(1.22); }
+                100% { transform: translate(-18%, -12%) rotate(360deg) scale(1.05); }
+              }
+              @keyframes vkCloudDriftB {
+                0% { transform: translate(20%, 18%) rotate(360deg) scale(1.18); }
+                50% { transform: translate(-16%, -10%) rotate(180deg) scale(0.95); }
+                100% { transform: translate(20%, 18%) rotate(0deg) scale(1.18); }
+              }
+              @keyframes vkOrbPulseRing {
+                0% { transform: scale(0.92); opacity: 0.65; }
+                100% { transform: scale(1.48); opacity: 0; }
+              }
+              @keyframes vkSpeakBreath {
+                0%, 100% { transform: scale(1); }
+                35% { transform: scale(1.07); }
+                65% { transform: scale(0.97); }
+              }
+              .vk-orb-float { animation: vkOrbFloat 4.2s ease-in-out infinite; }
+              .vk-orb-speak { animation: vkSpeakBreath 1.5s ease-in-out infinite; }
+              .vk-cloud-a { animation: vkCloudDriftA 7.5s linear infinite; }
+              .vk-cloud-b { animation: vkCloudDriftB 9.5s linear infinite; }
+              .vk-cloud-fast-a { animation: vkCloudDriftA 3.4s linear infinite; }
+              .vk-cloud-fast-b { animation: vkCloudDriftB 4.4s linear infinite; }
+              .vk-ring-1 { animation: vkOrbPulseRing 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) infinite; }
+              .vk-ring-2 { animation: vkOrbPulseRing 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) 0.9s infinite; }
+            `}</style>
+
+            {/* Live Transcript / Status Frosted Pill */}
+            <div className="mb-3 flex flex-col items-center gap-1 max-w-[90%]">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-neutral-100/90 backdrop-blur-md border border-neutral-200/80 text-[11px] font-medium text-neutral-700 shadow-sm">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isLiveMuted
+                      ? 'bg-neutral-400'
+                      : liveCallPhase === 'listening'
+                      ? 'bg-sky-500 animate-pulse'
+                      : liveCallPhase === 'thinking'
+                      ? 'bg-violet-500 animate-pulse'
+                      : 'bg-blue-600 animate-ping'
+                  }`}
+                />
+                <span>
                   {isLiveMuted
-                    ? 'Mic Muted'
+                    ? 'Mic Muted — टैप करके अनम्यूट करें'
                     : liveCallPhase === 'listening'
-                    ? 'Live • Listening...'
+                    ? 'सुन रहा हूँ... बोलिए'
                     : liveCallPhase === 'thinking'
-                    ? 'Live • Thinking...'
-                    : `Live • Speaking (${activeVoiceObj.label})`}
-                </div>
-                {liveInterimText && !isLiveMuted && (
-                  <div className="text-[11px] text-neutral-300 truncate">{liveInterimText}</div>
-                )}
+                    ? 'सोच रहा हूँ... (टैप कर रोकें)'
+                    : `${activeVoiceObj.label} बोल रहे हैं • रोकने के लिए टैप करें`}
+                </span>
               </div>
+              {liveInterimText && !isLiveMuted && (
+                <p className="text-xs text-neutral-500 text-center line-clamp-1 px-3">
+                  “{liveInterimText}”
+                </p>
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5 flex-shrink-0">
-              {liveCallPhase === 'speaking' && (
-                <button
-                  type="button"
-                  onClick={handleManualInterrupt}
-                  className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-medium transition-colors"
-                >
-                  Interrupt
-                </button>
-              )}
+            {/* Center Misty Orb + Side Mute & End Controls */}
+            <div className="flex items-center justify-center gap-6">
+              {/* Left: Mute / Unmute Button */}
               <button
                 type="button"
                 onClick={toggleLiveMute}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                  isLiveMuted ? 'bg-amber-500 text-neutral-950' : 'bg-white/15 hover:bg-white/25 text-white'
+                className={`w-11 h-11 rounded-full flex items-center justify-center border shadow-sm active:scale-95 transition-all ${
+                  isLiveMuted
+                    ? 'bg-amber-500 border-amber-500 text-white'
+                    : 'bg-neutral-100 hover:bg-neutral-200/80 border-neutral-200/80 text-neutral-700'
                 }`}
                 title={isLiveMuted ? 'Unmute Mic' : 'Mute Mic'}
                 aria-label={isLiveMuted ? 'Unmute Mic' : 'Mute Mic'}
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   {isLiveMuted ? (
                     <path
                       strokeLinecap="round"
@@ -2306,13 +2524,132 @@ export default function App() {
                   )}
                 </svg>
               </button>
+
+              {/* Center: Big Creative Misty / Cloudy Tap-to-Interrupt Orb */}
+              <div className="relative flex items-center justify-center">
+                {/* Soft Misty Outer Aura */}
+                <div
+                  className={`absolute inset-0 rounded-full blur-2xl transition-all duration-500 pointer-events-none ${
+                    isLiveMuted
+                      ? 'bg-neutral-400/25 scale-95'
+                      : liveCallPhase === 'speaking'
+                      ? 'bg-sky-400/55 scale-125'
+                      : liveCallPhase === 'thinking'
+                      ? 'bg-indigo-400/50 scale-115'
+                      : 'bg-sky-300/45 scale-110'
+                  }`}
+                />
+
+                {/* Expanding Ripple Waves while Speaking or Listening */}
+                {!isLiveMuted && (liveCallPhase === 'speaking' || liveCallPhase === 'listening') && (
+                  <>
+                    <span
+                      className={`vk-ring-1 absolute w-24 h-24 rounded-full border-2 pointer-events-none ${
+                        liveCallPhase === 'speaking' ? 'border-sky-400/60' : 'border-sky-300/45'
+                      }`}
+                    />
+                    <span
+                      className={`vk-ring-2 absolute w-24 h-24 rounded-full border pointer-events-none ${
+                        liveCallPhase === 'speaking' ? 'border-blue-400/50' : 'border-sky-200/40'
+                      }`}
+                    />
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleOrbTap}
+                  aria-label="Tap to interrupt or speak"
+                  title={
+                    liveCallPhase === 'speaking' || liveCallPhase === 'thinking'
+                      ? 'Tap to Interrupt'
+                      : 'Tap to Send / Speak'
+                  }
+                  className={`relative w-24 h-24 rounded-full overflow-hidden cursor-pointer active:scale-90 transition-transform duration-200 focus:outline-none shadow-[0_10px_35px_-5px_rgba(56,189,248,0.55)] ring-2 ring-white/80 ${
+                    isLiveMuted
+                      ? ''
+                      : liveCallPhase === 'speaking'
+                      ? 'vk-orb-speak'
+                      : 'vk-orb-float'
+                  }`}
+                  style={{
+                    background: isLiveMuted
+                      ? 'radial-gradient(circle at 30% 25%, #e5e7eb 0%, #9ca3af 55%, #4b5563 100%)'
+                      : liveCallPhase === 'thinking'
+                      ? 'radial-gradient(circle at 30% 25%, #e0e7ff 0%, #818cf8 48%, #4f46e5 100%)'
+                      : liveCallPhase === 'speaking'
+                      ? 'radial-gradient(circle at 30% 20%, #f0f9ff 0%, #38bdf8 45%, #2563eb 100%)'
+                      : 'radial-gradient(circle at 35% 22%, #ffffff 0%, #7dd3fc 42%, #3b82f6 100%)'
+                  }}
+                >
+                  {/* Misty Drifting Cloud Layer 1 */}
+                  <span
+                    className={`pointer-events-none absolute -inset-4 rounded-full blur-md opacity-90 ${
+                      liveCallPhase === 'speaking' || liveCallPhase === 'thinking'
+                        ? 'vk-cloud-fast-a'
+                        : 'vk-cloud-a'
+                    }`}
+                    style={{
+                      background: isLiveMuted
+                        ? 'radial-gradient(circle at 40% 60%, rgba(255,255,255,0.65) 0%, rgba(209,213,219,0.2) 55%, transparent 75%)'
+                        : liveCallPhase === 'thinking'
+                        ? 'radial-gradient(circle at 35% 65%, rgba(255,255,255,0.85) 0%, rgba(196,181,253,0.6) 45%, transparent 72%)'
+                        : 'radial-gradient(circle at 35% 65%, rgba(255,255,255,0.95) 0%, rgba(224,242,254,0.75) 42%, transparent 72%)'
+                    }}
+                  />
+
+                  {/* Misty Drifting Cloud Layer 2 */}
+                  <span
+                    className={`pointer-events-none absolute -inset-3 rounded-full blur-lg opacity-80 ${
+                      liveCallPhase === 'speaking' || liveCallPhase === 'thinking'
+                        ? 'vk-cloud-fast-b'
+                        : 'vk-cloud-b'
+                    }`}
+                    style={{
+                      background: isLiveMuted
+                        ? 'radial-gradient(circle at 70% 35%, rgba(255,255,255,0.45) 0%, transparent 65%)'
+                        : liveCallPhase === 'thinking'
+                        ? 'radial-gradient(circle at 70% 30%, rgba(103,232,249,0.75) 0%, rgba(99,102,241,0.35) 50%, transparent 72%)'
+                        : 'radial-gradient(circle at 70% 35%, rgba(255,255,255,0.85) 0%, rgba(56,189,248,0.5) 48%, transparent 72%)'
+                    }}
+                  />
+
+                  {/* Soft Frosted Mist Glass Rim */}
+                  <span
+                    className="pointer-events-none absolute inset-0 rounded-full"
+                    style={{
+                      boxShadow:
+                        'inset 0 6px 14px rgba(255,255,255,0.75), inset 0 -10px 18px rgba(30,64,175,0.32)'
+                    }}
+                  />
+
+                  {/* Subtle Center Hint on Speaking / Thinking / Muted */}
+                  {(liveCallPhase === 'speaking' || liveCallPhase === 'thinking' || isLiveMuted) && (
+                    <span className="relative z-10 flex flex-col items-center justify-center text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]">
+                      {isLiveMuted ? (
+                        <span className="text-[11px] font-semibold tracking-wide">Muted</span>
+                      ) : (
+                        <>
+                          <span className="w-4 h-4 rounded-sm bg-white/95 shadow-sm mb-1" />
+                          <span className="text-[10px] font-semibold tracking-wide">रोकें</span>
+                        </>
+                      )}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {/* Right: End Live Call Button */}
               <button
                 type="button"
                 onClick={stopLiveCall}
-                className="px-3 h-8 rounded-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors"
+                className="w-11 h-11 rounded-full bg-neutral-900 hover:bg-red-600 text-white flex items-center justify-center shadow-sm active:scale-95 transition-all"
                 title="End Live Call"
+                aria-label="End Live Call"
               >
-                End
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M6 18L18 6M6 6l12 12" />
+                </svg>
               </button>
             </div>
           </div>
