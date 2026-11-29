@@ -446,15 +446,19 @@ async function fetchFacebookData() {
 
   try {
     const profileUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=id,name,about,category,fan_count,followers_count,link&access_token=${encodeURIComponent(token)}`;
-    const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,likes.summary(true),comments.summary(true)&limit=30&access_token=${encodeURIComponent(token)}`;
+    const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,reactions.summary(true),likes.summary(true),comments.summary(true)&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, postsRes] = await Promise.all([
       fetchWithTimeout(profileUrl, {}, 3000),
-      fetchWithTimeout(postsUrl, {}, 3500)
+      fetchWithTimeout(postsUrl, {}, 3800)
     ]);
     if (!pRes.ok) return null;
     const profile = await pRes.json();
     const postsJson = postsRes.ok ? await postsRes.json() : { data: [] };
+
+    const sortedPosts = (Array.isArray(postsJson.data) ? postsJson.data : []).sort(
+      (a, b) => new Date(b.created_time || 0).getTime() - new Date(a.created_time || 0).getTime()
+    );
 
     cachedFacebook = {
       id: profile.id || '',
@@ -464,23 +468,79 @@ async function fetchFacebookData() {
       followersCount: profile.followers_count ?? profile.fan_count ?? 0,
       likesCount: profile.fan_count ?? 0,
       link: profile.link || '',
-      posts: Array.isArray(postsJson.data)
-        ? postsJson.data.map((p, idx) => ({
-            index: idx + 1,
-            text: String(p.message || p.story || 'Photo / Reel Update').slice(0, 120),
-            likes: p?.likes?.summary?.total_count ?? 0,
-            comments: p?.comments?.summary?.total_count ?? 0,
-            createdTime: p.created_time || '',
-            permalink: p.permalink_url || '',
-            image: p.full_picture || ''
-          }))
-        : []
+      posts: sortedPosts.map((p, idx) => {
+        const reactionTotal = p?.reactions?.summary?.total_count ?? 0;
+        const likeTotal = p?.likes?.summary?.total_count ?? 0;
+        return {
+          index: idx + 1,
+          text: String(p.message || p.story || 'Photo / Reel Update').slice(0, 120),
+          likes: Math.max(reactionTotal, likeTotal),
+          comments: p?.comments?.summary?.total_count ?? 0,
+          createdTime: p.created_time || '',
+          permalink: p.permalink_url || '',
+          image: p.full_picture || ''
+        };
+      })
     };
     cachedFacebookAt = now;
     return cachedFacebook;
   } catch {
     return cachedFacebook;
   }
+}
+
+function formatFacebookSummaryForPrompt(fbData, userMessage = '') {
+  const posts = Array.isArray(fbData?.posts) ? fbData.posts : [];
+  const totalFetched = posts.length;
+
+  const formatLine = (p, tag = '') =>
+    `- ${tag ? `[${tag}] ` : ''}Post #${p.index}: "${p.text}" | Likes/Reactions: ${p.likes} | Comments: ${p.comments}${p.createdTime ? ` | Date: ${p.createdTime.slice(0, 10)}` : ''}${p.permalink ? ` | Link: ${p.permalink}` : ''}`;
+
+  const sections = [];
+  sections.push(
+    `Page Name: ${fbData.name}${fbData.category ? ` (${fbData.category})` : ''} | Followers: ${fbData.followersCount} | Page Likes: ${fbData.likesCount} | Archive Loaded: ${totalFetched} posts${fbData.link ? ` | Page Link: ${fbData.link}` : ''}`
+  );
+
+  if (totalFetched > 0) {
+    sections.push(
+      `LATEST FACEBOOK POSTS (Post #1 is the newest):\n${posts.slice(0, 8).map((p) => formatLine(p)).join('\n')}`
+    );
+
+    const oldestOverall = posts[totalFetched - 1];
+    const photoPosts = posts.filter((p) => Boolean(p.image));
+    const oldestPhoto = photoPosts.length > 0 ? photoPosts[photoPosts.length - 1] : null;
+    const mostLiked = [...posts].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
+    const mostCommented = [...posts].sort((a, b) => (b.comments || 0) - (a.comments || 0))[0];
+
+    const highlights = [];
+    if (oldestOverall) highlights.push(formatLine(oldestOverall, 'OLDEST FACEBOOK POST'));
+    if (oldestPhoto && oldestPhoto.permalink !== oldestOverall?.permalink) {
+      highlights.push(formatLine(oldestPhoto, 'OLDEST FACEBOOK PHOTO'));
+    }
+    if (mostLiked) highlights.push(formatLine(mostLiked, 'MOST LIKED FACEBOOK POST'));
+    if (mostCommented && mostCommented.permalink !== mostLiked?.permalink) {
+      highlights.push(formatLine(mostCommented, 'MOST COMMENTED FACEBOOK POST'));
+    }
+
+    sections.push(`FACEBOOK ARCHIVE HIGHLIGHTS (Across all ${totalFetched} posts):\n${highlights.join('\n')}`);
+
+    const yearMatches = String(userMessage || '').match(/\b(201\d|202\d)\b/g);
+    if (yearMatches && yearMatches.length > 0) {
+      const uniqueYears = [...new Set(yearMatches)];
+      const yearPosts = posts
+        .filter((p) => uniqueYears.some((yr) => String(p.createdTime || '').startsWith(yr)))
+        .slice(0, 8);
+      if (yearPosts.length > 0) {
+        sections.push(
+          `FACEBOOK POSTS FROM ${uniqueYears.join('/')}:\n${yearPosts.map((p) => formatLine(p)).join('\n')}`
+        );
+      }
+    }
+  } else {
+    sections.push('No public posts found on this Facebook Page.');
+  }
+
+  return sections.join('\n\n');
 }
 
 function formatInstagramSummaryForPrompt(igData, userMessage = '') {
@@ -895,18 +955,7 @@ function buildModularSystemPrompt({
   }
 
   if (intent.needsFacebookStats && fbData) {
-    const fbSummary = `Page Name: ${fbData.name}${fbData.category ? ` (${fbData.category})` : ''} | Followers: ${fbData.followersCount} | Page Likes: ${fbData.likesCount}${fbData.link ? ` | Page Link: ${fbData.link}` : ''}\nRecent Facebook Posts (Post #1 is the LATEST post):\n${
-      fbData.posts.length > 0
-        ? fbData.posts
-            .slice(0, 10)
-            .map(
-              (p) =>
-                `- Post #${p.index}: "${p.text}" | Likes: ${p.likes} | Comments: ${p.comments}${p.createdTime ? ` | Date: ${p.createdTime.slice(0, 10)}` : ''}${p.permalink ? ` | Link: ${p.permalink}` : ''}`
-            )
-            .join('\n')
-        : 'No recent public page posts found.'
-    }`;
-    lines.push(`FACEBOOK PAGE DATA (LIVE):\n${fbSummary}`);
+    lines.push(`FACEBOOK PAGE DATA (LIVE):\n${formatFacebookSummaryForPrompt(fbData, userMessage)}`);
   }
 
   if (intent.needsSocialLinks || intent.needsHiringLead || intent.needsGitHub) {
@@ -1010,16 +1059,22 @@ function selectRelevantProjects(message, ghData, intent) {
 
 function buildRichPreviewsForReply(replyText, igData, fbData) {
   const reply = String(replyText || '');
+  const normalizedReply = reply.replace(/https?:\/\/www\./gi, 'https://').toLowerCase();
   const previews = [];
   const seen = new Set();
 
-  const normalizeForMatch = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+  const normalizeForMatch = (u) =>
+    String(u || '')
+      .trim()
+      .replace(/^https?:\/\/www\./i, 'https://')
+      .replace(/\/+$/, '')
+      .toLowerCase();
 
   if (igData?.posts?.length) {
     for (const p of igData.posts) {
       if (!p.permalink) continue;
       const norm = normalizeForMatch(p.permalink);
-      if (reply.toLowerCase().includes(norm) && !seen.has(norm)) {
+      if (normalizedReply.includes(norm) && !seen.has(norm)) {
         seen.add(norm);
         previews.push({
           url: p.permalink,
@@ -1040,7 +1095,7 @@ function buildRichPreviewsForReply(replyText, igData, fbData) {
     for (const p of fbData.posts) {
       if (!p.permalink) continue;
       const norm = normalizeForMatch(p.permalink);
-      if (reply.toLowerCase().includes(norm) && !seen.has(norm)) {
+      if (normalizedReply.includes(norm) && !seen.has(norm)) {
         seen.add(norm);
         previews.push({
           url: p.permalink,
