@@ -1,5 +1,7 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Proven Working Personal Assistant Backend + Smart Search & Fallback Logging
+// Vikash AI — Proven Working Personal Assistant Backend + LinkedIn Archive + Smart Search & Fallback Logging
+
+import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -194,7 +196,9 @@ function classifyUserIntent(message, chatMode = 'default') {
     );
 
   const asksAboutVikash =
-    /vikash|विकास|tumhara|tumhare|aapka|aapke|unka|unke|his|your|portfolio|resume|cv/i.test(m);
+    /vikash|विकास|tumhara|tumhare|tumhari|aapka|aapke|aapki|unka|unke|unki|mera|mere|meri|apna|apne|his|your|my|portfolio|resume|cv/i.test(
+      m
+    );
 
   const isGeneralCodingQuestion =
     /python code|java code|javascript code|c\+\+ code|bug|bugs|debug|write code|code likho|program likho|error fix/i.test(
@@ -214,6 +218,17 @@ function classifyUserIntent(message, chatMode = 'default') {
         m
       ));
 
+  const needsLinkedIn =
+    !isGeneralCodingQuestion &&
+    (chatMode === 'recruiter' ||
+      /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|certifications|सर्टिफिकेट|सर्टिफिकेट्स|प्रमाणपत्र|wadhwani|devtown|mecatredz|slog|techpile|vervebridge|e-village|anand classes|online shopping|kshirsagar|education & skills/i.test(
+        m
+      ) ||
+      (asksAboutVikash &&
+        /training|ट्रेनिंग|bootcamp|internship|इंटर्नशिप|headline|summary|about|skills|स्किल्स|award|अवार्ड|project|projects|प्रोजेक्ट|post|posts|पोस्ट|follower|followers|फॉलोअर|company|companies|फॉलोज़/i.test(
+          m
+        )));
+
   const needsInstagramStats =
     /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|view|views|व्यू|व्यूज|व्यूज़|comment|comments|कमेंट|कमेंट्स|reel|reels|रील|रील्स|रियल|creator/i.test(
       m
@@ -232,6 +247,7 @@ function classifyUserIntent(message, chatMode = 'default') {
   const needsSocialLinks =
     needsInstagramStats ||
     needsFacebookStats ||
+    needsLinkedIn ||
     (!asksExternalUniversityOrSite &&
       /social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़|(?:(?:vikash|विकास|tumhara|aapka|apna|social|insta|github|linkedin|fb|facebook)\s*(?:ka|ke|ki)?\s*(?:link|links|लिंक))/i.test(
         m
@@ -247,7 +263,14 @@ function classifyUserIntent(message, chatMode = 'default') {
     !isGreetingOrShort ||
     chatMode === 'recruiter' ||
     needsGitHub ||
+    needsLinkedIn ||
     /vikash|विकास|about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
+      m
+    );
+
+  const isPersonalLinkedInQuery =
+    needsLinkedIn &&
+    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|wadhwani|devtown|mecatredz|vervebridge|vikash|विकास|mere|tumhare|aapke|skills|स्किल्स/i.test(
       m
     );
 
@@ -256,6 +279,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     !needsGitHub &&
     !needsInstagramStats &&
     !needsFacebookStats &&
+    !isPersonalLinkedInQuery &&
     (asksExternalUniversityOrSite ||
       /youtube|utube|यूट्यूब|video|वीडियो|lecture|लेक्चर|one shot|1 shot|tutorial|ट्यूटोरियल|playlist|प्लेलिस्ट|song|gaana|bhajan|chalisa|चालीसा|hanuman|हनुमान|news|ताज़ा|ताजा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab|kb|कब|date|tarikh|तारीख|diwali|deepawali|दिवाली|दीपावली|holi|होली|chhath|छठ|eid|ईद|festival|त्योहार|release|रिलीज़|movie|film|avengers|avangers|doomsday|doonsday|\blink\b|लिंक|website|वेबसाइट|portal|university|2025|2026|2027/i.test(
         m
@@ -264,6 +288,7 @@ function classifyUserIntent(message, chatMode = 'default') {
   return {
     isGreetingOrShort,
     needsGitHub,
+    needsLinkedIn,
     needsInstagramStats,
     needsFacebookStats,
     needsSocialLinks,
@@ -514,6 +539,67 @@ async function fetchFacebookData() {
     console.log('[Vikash AI Fallback] Facebook API exception -> using cache if available:', err?.message || 'error');
     return cachedFacebook;
   }
+}
+
+function formatLinkedInSummaryForPrompt(linkedinData, socialLinks) {
+  if (!linkedinData) return '';
+  const p = linkedinData.profile || {};
+  const sections = [];
+
+  sections.push(
+    `Profile: ${p.fullName || 'Vikash Kumar Gupta'} | Headline: ${p.headline || ''} | Industry: ${p.industry || ''} | Location: ${p.location || ''} | Joined LinkedIn: ${p.joinedDate || ''}${p.followersCount ? ` | Followers: ${p.followersCount}` : ' | Followers: Not synced in static archive (check LIVE NOTES ADDED BY VIKASH if updated, otherwise politely mention live count is not synced and share LinkedIn link)'}${socialLinks?.linkedin ? ` | LinkedIn URL: ${socialLinks.linkedin}` : ''}`
+  );
+
+  if (p.about) {
+    sections.push(`LINKEDIN ABOUT SUMMARY:\n${p.about}`);
+  }
+
+  if (Array.isArray(linkedinData.internships) && linkedinData.internships.length > 0) {
+    const internLines = linkedinData.internships
+      .map((item) => `- ${item.role} @ ${item.organization} (${item.duration}): ${item.highlights}`)
+      .join('\n');
+    sections.push(`LINKEDIN INTERNSHIPS:\n${internLines}`);
+  }
+
+  if (Array.isArray(linkedinData.certifications) && linkedinData.certifications.length > 0) {
+    const certLines = linkedinData.certifications
+      .map(
+        (c, idx) =>
+          `${idx + 1}. ${c.name} — ${c.authority} (${c.date})${c.award ? ` | Award: ${c.award}` : ''}${c.licenseNumber ? ` | Credential ID: ${c.licenseNumber}` : ''}${c.verifyUrl ? ` | Verify Link: ${c.verifyUrl}` : ''}`
+      )
+      .join('\n');
+    sections.push(`LINKEDIN CERTIFICATIONS (${linkedinData.certifications.length} Verified):\n${certLines}`);
+  }
+
+  if (Array.isArray(linkedinData.projects) && linkedinData.projects.length > 0) {
+    const projLines = linkedinData.projects
+      .map((pr, idx) => `${idx + 1}. ${pr.title} (${pr.duration}) | Tech: ${pr.techStack} — ${pr.description}`)
+      .join('\n');
+    sections.push(`LINKEDIN PROJECTS (${linkedinData.projects.length}):\n${projLines}`);
+  }
+
+  if (Array.isArray(linkedinData.posts) && linkedinData.posts.length > 0) {
+    const postLines = linkedinData.posts
+      .map((post, idx) => `${idx + 1}. [${post.date}] ${post.topic}: ${post.summary}`)
+      .join('\n');
+    sections.push(`LINKEDIN POSTS ARCHIVE:\n${postLines}`);
+  }
+
+  if (Array.isArray(linkedinData.skills) && linkedinData.skills.length > 0) {
+    sections.push(`LINKEDIN SKILLS (${linkedinData.skills.length}): ${linkedinData.skills.join(', ')}`);
+  }
+
+  if (linkedinData.companiesFollowed?.totalCount) {
+    sections.push(
+      `TECH COMPANIES FOLLOWED ON LINKEDIN (${linkedinData.companiesFollowed.totalCount} total): ${(linkedinData.companiesFollowed.notable || []).join(', ')}`
+    );
+  }
+
+  sections.push(
+    'LINKEDIN DATA RULE: Answer accurately using these verified LinkedIn certificates, verification links, internship, projects, skills, and posts. If a newer LinkedIn follower count or post appears in LIVE NOTES ADDED BY VIKASH, prioritize that newer note. Share clickable verification URLs whenever users ask for certificates.'
+  );
+
+  return sections.join('\n\n');
 }
 
 function formatFacebookSummaryForPrompt(fbData, userMessage = '') {
@@ -873,7 +959,7 @@ function buildModularSystemPrompt({
     'Style & Script Rules: Friendly, smart, natural conversational Hindi/Hinglish (or pure English if the user asks in English). ALWAYS write Hindi words in clean Devanagari script (e.g., "सबसे बड़ा या सबसे छोटा एलिमेंट ढूँढते हैं") and keep English/technical terms in English script (e.g., "Heap Sort", "Binary Tree", "React", "API"). Strictly use ONLY Devanagari and Latin (English) scripts — NEVER output Urdu, Arabic, or Bengali characters.',
     'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
     `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For festival dates (like Diwali, Holi, Chhath), movie/game/event release dates (like Avengers: Doomsday), or live facts, ALWAYS verify the latest UPDATED official date from google_search instead of relying on outdated memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}). CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID from memory (broken links are strictly forbidden). Output a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; otherwise, give either the verified official channel link (e.g., https://www.youtube.com/@GateSmashers) OR a working YouTube search link using "+" for spaces (e.g., https://www.youtube.com/results?search_query=Hanuman+Chalisa+T+Series) so it always opens cleanly without breaking. For weather questions without a city or GPS location, ask which city's weather they want.`,
-    'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, and projects — mention personal details (like friend Akash, relationship status, or exams) ONLY when the visitor specifically asks about his personal life, friends, or current status.',
+    'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, certificates, LinkedIn, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, certificates, and projects — mention personal details (like friend Akash, relationship status, or exams) ONLY when the visitor specifically asks about his personal life, friends, or current status.',
     `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
   ];
 
@@ -883,7 +969,7 @@ function buildModularSystemPrompt({
 
   if (chatMode === 'recruiter') {
     lines.push(
-      "MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, and invite them to connect."
+      "MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, LinkedIn certifications, and invite them to connect."
     );
   }
 
@@ -937,6 +1023,13 @@ function buildModularSystemPrompt({
     }
   }
 
+  if (intent.needsLinkedIn) {
+    const linkedInSummary = formatLinkedInSummaryForPrompt(VIKASH_LINKEDIN_DATA, socialLinks);
+    if (linkedInSummary) {
+      lines.push(`LINKEDIN DATA (VERIFIED EXPORT):\n${linkedInSummary}`);
+    }
+  }
+
   if (!intent.isGreetingOrShort && Array.isArray(liveSupabaseNotes) && liveSupabaseNotes.length > 0) {
     const formattedNotes = liveSupabaseNotes
       .map((n) => {
@@ -974,7 +1067,7 @@ function buildModularSystemPrompt({
     lines.push(`FACEBOOK PAGE DATA (LIVE):\n${formatFacebookSummaryForPrompt(fbData, userMessage)}`);
   }
 
-  if (intent.needsSocialLinks || intent.needsHiringLead || intent.needsGitHub) {
+  if (intent.needsSocialLinks || intent.needsHiringLead || intent.needsGitHub || intent.needsLinkedIn) {
     const availableLinks = Object.entries({
       GitHub: socialLinks.github,
       'Vikash AI Live App': socialLinks.vikashAI,
@@ -1019,7 +1112,10 @@ function selectContextActionButtons(message, socialLinks) {
   if (/instagram|insta|इंस्टा|follower|post|photo|फोटो|like|comment/i.test(m) && socialLinks.instagram) {
     btns.push({ label: 'Instagram', href: socialLinks.instagram, type: 'INSTAGRAM' });
   }
-  if (/linkedin|linedin|लिंक्डइन|resume|cv|hire|intern/i.test(m) && socialLinks.linkedin) {
+  if (
+    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|resume|cv|hire|intern/i.test(m) &&
+    socialLinks.linkedin
+  ) {
     btns.push({ label: 'LinkedIn', href: socialLinks.linkedin, type: 'LINKEDIN' });
   }
   if (/facebook|fb|फेसबुक/i.test(m) && socialLinks.facebook) {
@@ -1451,7 +1547,7 @@ export default async (req) => {
 
     const quickFollowUps =
       chatMode === 'recruiter'
-        ? ['Best Projects', 'Skills & Education', 'Hire / Connect']
+        ? ['Best Projects', 'Skills & Certificates', 'Hire / Connect']
         : ['Projects', 'Instagram', 'Social Links'];
 
     const sseResult = await openGeminiSSEStream(
