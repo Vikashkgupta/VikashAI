@@ -77,19 +77,19 @@ function getISTDateTime() {
 
 function getModelFamily(name) {
   const n = String(name || '').toLowerCase();
-  if (n.includes('gemma')) return 'gemma';
+  if (n.includes('gemma-4') || n.includes('pro')) return 'slow-or-limited';
+  if (n.includes('gemma')) return 'gemma-fast';
   if (n.includes('lite')) return 'flash-lite';
-  if (n.includes('pro')) return 'pro';
   return 'flash';
 }
 
 function diversifyModels(sortedModels) {
-  // Interleave different model families so if one family hits 429, the very next attempt uses a separate quota pool
+  // Interleave fast model families first; keep slow gemma-4 and low-quota pro models strictly at the end
   const buckets = {
     flash: [],
     'flash-lite': [],
-    gemma: [],
-    pro: []
+    'gemma-fast': [],
+    'slow-or-limited': []
   };
 
   for (const m of sortedModels) {
@@ -98,13 +98,13 @@ function diversifyModels(sortedModels) {
     else buckets.flash.push(m);
   }
 
-  const order = ['flash', 'flash-lite', 'gemma', 'pro'];
+  const fastOrder = ['flash', 'flash-lite', 'gemma-fast'];
   const result = [];
   let added = true;
 
   while (added) {
     added = false;
-    for (const key of order) {
+    for (const key of fastOrder) {
       if (buckets[key].length > 0) {
         result.push(buckets[key].shift());
         added = true;
@@ -112,7 +112,7 @@ function diversifyModels(sortedModels) {
     }
   }
 
-  return result;
+  return [...result, ...buckets['slow-or-limited']];
 }
 
 async function discoverAvailableModels(apiKey) {
@@ -141,7 +141,7 @@ async function discoverAvailableModels(apiKey) {
             Array.isArray(m.supportedGenerationMethods) &&
             m.supportedGenerationMethods.includes('generateContent') &&
             /gemini|gemma/i.test(m.name || '') &&
-            !/embedding|imagen|veo|tts|audio|robotics|computer-use|deep-research|aqa|vision/i.test(
+            !/embedding|imagen|image|veo|tts|audio|robotics|computer-use|deep-research|aqa|vision|learnlm/i.test(
               m.name || ''
             )
         )
@@ -159,10 +159,12 @@ async function discoverAvailableModels(apiKey) {
           if (n === 'gemini-2.0-flash-lite') return 6;
           if (n.includes('flash') && !n.includes('lite') && !n.includes('exp')) return 7;
           if (n.includes('flash-lite') && !n.includes('exp')) return 8;
-          if (n.includes('gemma-3-27b')) return 9;
-          if (n.includes('gemma-3-12b')) return 10;
-          if (n.includes('gemma')) return 11;
-          if (n.includes('pro') && !n.includes('exp')) return 12;
+          if (n.includes('gemma-3-12b')) return 9;
+          if (n.includes('gemma-3-27b')) return 10;
+          if (n.includes('gemma-3-4b')) return 11;
+          if (n.includes('gemma-3')) return 12;
+          if (n.includes('gemma-4')) return 16;
+          if (n.includes('pro')) return 18;
           return 15;
         };
 
@@ -1282,23 +1284,38 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
       console.log(`[Vikash AI Fallback] SSE attempt #${i + 1} failed (${shortErr}) -> trying next model`);
     } catch (err) {
-      const reason = err?.name === 'AbortError' ? 'timeout' : err?.message || 'network';
-      const shortErr = `${modelName}(${reason})`;
-      errors.push(shortErr);
+      const reason = err?.name === 'AbortError' ? 'timeout' : err?.message || 'network error';
+      errors.push(`${modelName}(${reason})`);
       failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      console.log(`[Vikash AI Fallback] SSE attempt #${i + 1} error (${shortErr}) -> trying next model`);
+      console.log(`[Vikash AI Fallback] SSE attempt #${i + 1} exception (${modelName}: ${reason}) -> trying next model`);
     }
   }
 
-  return { ok: false, errorText: errors.join(' | '), failedThisTurn };
+  return {
+    ok: false,
+    errorText: errors.join(' | ') || 'All SSE models failed',
+    failedThisTurn
+  };
 }
 
-async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipModels = new Set()) {
+async function callGeminiBufferedRescue(
+  apiKey,
+  systemInstruction,
+  contents,
+  skipModels = new Set(),
+  preferredFirstModel = null
+) {
   const cleanKey = String(apiKey || '').trim();
   const allOrdered = await getOrderedCandidateModels(cleanKey, false);
   const unskipped = allOrdered.filter((m) => !skipModels.has(m));
-  const candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))].slice(0, 4);
+  let candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))];
+
+  // If a model returned HTTP 200 with empty SSE stream (e.g. google_search empty), retry it first without search
+  if (preferredFirstModel && !notFoundModels.has(preferredFirstModel)) {
+    candidates = [preferredFirstModel, ...candidates.filter((m) => m !== preferredFirstModel)];
+  }
+  candidates = candidates.slice(0, 4);
   const errors = [];
 
   for (const modelName of candidates) {
@@ -1316,7 +1333,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
           },
           body: JSON.stringify(payload)
         },
-        6500
+        5000
       );
 
       if (!res.ok) {
@@ -1636,10 +1653,15 @@ export default async (req) => {
               `[Vikash AI Fallback] Empty SSE stream from ${sseResult.modelUsed} -> triggering Buffered Rescue`
             );
             const skipSet = new Set(sseResult.failedThisTurn || []);
-            if (sseResult.modelUsed) skipSet.add(sseResult.modelUsed);
             if (cachedWorkingModel === sseResult.modelUsed) cachedWorkingModel = null;
 
-            const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipSet);
+            const rescue = await callGeminiBufferedRescue(
+              apiKey,
+              systemInstruction,
+              contents,
+              skipSet,
+              sseResult.modelUsed
+            );
             if (rescue.ok && rescue.text) {
               console.log(`[Vikash AI Fallback] Empty stream rescued by ${rescue.modelUsed}`);
               fullReply = rescue.text;
