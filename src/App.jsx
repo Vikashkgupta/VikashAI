@@ -68,6 +68,7 @@ export default function App() {
   const [toastText, setToastText] = useState('');
   const [cachedGeoStr, setCachedGeoStr] = useState('');
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
+  const [promptMenu, setPromptMenu] = useState(null);
 
   const [isLiveCallActive, setIsLiveCallActive] = useState(false);
   const [liveCallPhase, setLiveCallPhase] = useState('idle');
@@ -86,6 +87,9 @@ export default function App() {
   const ttsAbortRef = useRef(null);
   const cachedVoicesRef = useRef([]);
   const [loadingAudioMsgId, setLoadingAudioMsgId] = useState(null);
+  const longPressTimerRef = useRef(null);
+  const longPressTouchStartRef = useRef(null);
+  const promptMenuRef = useRef(null);
 
   const liveCallActiveRef = useRef(false);
   const liveCallPhaseRef = useRef('idle');
@@ -138,6 +142,29 @@ export default function App() {
   }, [showVoiceMenu]);
 
   useEffect(() => {
+    if (!promptMenu) return;
+    const closeMenu = () => setPromptMenu(null);
+    const handlePointerDown = (e) => {
+      if (promptMenuRef.current && !promptMenuRef.current.contains(e.target)) {
+        setPromptMenu(null);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setPromptMenu(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', closeMenu);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', closeMenu);
+    };
+  }, [promptMenu]);
+
+  useEffect(() => {
     const el = inputTextareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
@@ -163,6 +190,7 @@ export default function App() {
   const handleFeedScroll = () => {
     const el = mainScrollRef.current;
     if (!el) return;
+    if (promptMenu) setPromptMenu(null);
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const scrolledUp = distanceFromBottom > 110;
     userScrolledUpRef.current = scrolledUp;
@@ -370,6 +398,90 @@ export default function App() {
     } catch {
       showToast('Copy failed');
     }
+  };
+
+  const openPromptMenuAt = (msg, clientX, clientY) => {
+    const menuWidth = 176;
+    const menuHeight = 96;
+    const pad = 12;
+    const x = Math.min(Math.max(pad, clientX - menuWidth / 2), window.innerWidth - menuWidth - pad);
+    const y =
+      clientY + menuHeight + pad > window.innerHeight
+        ? Math.max(pad, clientY - menuHeight - 10)
+        : Math.max(pad, clientY + 8);
+    setPromptMenu({ msgId: msg.id, text: msg.text, x, y });
+  };
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressTouchStartRef.current = null;
+  };
+
+  const handlePromptTouchStart = (msg, e) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const startX = touch.clientX;
+    const startY = touch.clientY;
+    clearLongPressTimer();
+    longPressTouchStartRef.current = { x: startX, y: startY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      try {
+        window.getSelection?.()?.removeAllRanges?.();
+      } catch {}
+      if (navigator.vibrate) {
+        try {
+          navigator.vibrate(15);
+        } catch {}
+      }
+      openPromptMenuAt(msg, startX, startY);
+    }, 420);
+  };
+
+  const handlePromptTouchMove = (e) => {
+    if (!longPressTouchStartRef.current || !e.touches?.[0]) return;
+    const dx = Math.abs(e.touches[0].clientX - longPressTouchStartRef.current.x);
+    const dy = Math.abs(e.touches[0].clientY - longPressTouchStartRef.current.y);
+    if (dx > 10 || dy > 10) {
+      clearLongPressTimer();
+    }
+  };
+
+  const handlePromptContextMenu = (msg, e) => {
+    e.preventDefault();
+    clearLongPressTimer();
+    openPromptMenuAt(msg, e.clientX, e.clientY);
+  };
+
+  const handlePromptMenuCopy = async () => {
+    if (!promptMenu) return;
+    const textToCopy = promptMenu.text;
+    setPromptMenu(null);
+    try {
+      await navigator.clipboard.writeText(String(textToCopy || ''));
+      showToast('Copied!');
+    } catch {
+      showToast('Copy failed');
+    }
+  };
+
+  const handlePromptMenuEdit = () => {
+    if (!promptMenu) return;
+    const textToEdit = promptMenu.text;
+    setPromptMenu(null);
+    setInput(String(textToEdit || ''));
+    setTimeout(() => {
+      const el = inputTextareaRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange?.(len, len);
+        el.scrollTop = el.scrollHeight;
+      }
+    }, 40);
   };
 
   const stopAllAudio = () => {
@@ -1390,7 +1502,19 @@ export default function App() {
           return (
             <div key={msg.id} className={`w-full flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
               {msg.sender === 'user' ? (
-                <div className="max-w-[85%] sm:max-w-[75%] bg-neutral-100 rounded-[22px] px-4 py-3 text-[14.5px] leading-relaxed text-neutral-900">
+                <div
+                  onContextMenu={(e) => handlePromptContextMenu(msg, e)}
+                  onTouchStart={(e) => handlePromptTouchStart(msg, e)}
+                  onTouchMove={handlePromptTouchMove}
+                  onTouchEnd={clearLongPressTimer}
+                  onTouchCancel={clearLongPressTimer}
+                  style={{ WebkitTouchCallout: 'none' }}
+                  className={`max-w-[85%] sm:max-w-[75%] bg-neutral-100 rounded-[22px] px-4 py-3 text-[14.5px] leading-relaxed text-neutral-900 select-none sm:select-text transition-all ${
+                    promptMenu?.msgId === msg.id
+                      ? 'ring-2 ring-neutral-900/15 bg-neutral-200/75 scale-[0.985]'
+                      : ''
+                  }`}
+                >
                   <FormattedMessage text={msg.text} />
                 </div>
               ) : msg.isError ? (
@@ -1763,6 +1887,48 @@ export default function App() {
           )}
         </form>
       </footer>
+
+      {promptMenu && (
+        <div
+          ref={promptMenuRef}
+          style={{ left: `${promptMenu.x}px`, top: `${promptMenu.y}px` }}
+          className="fixed z-[55] w-44 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5"
+        >
+          <button
+            type="button"
+            onClick={handlePromptMenuCopy}
+            className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 active:bg-neutral-100 transition-colors"
+          >
+            <svg className="w-4 h-4 text-neutral-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.9"
+                d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
+              />
+            </svg>
+            <span>Copy</span>
+          </button>
+
+          <div className="mx-3 my-0.5 border-t border-neutral-100" />
+
+          <button
+            type="button"
+            onClick={handlePromptMenuEdit}
+            className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 active:bg-neutral-100 transition-colors"
+          >
+            <svg className="w-4 h-4 text-neutral-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.9"
+                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
+              />
+            </svg>
+            <span>Edit</span>
+          </button>
+        </div>
+      )}
 
       <AdminModal
         isOpen={showAdminModal}
