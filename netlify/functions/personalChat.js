@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Stable, Quota-Safe Sequential Failover, Live Model Discovery & Smart Search Backend
+// Vikash AI — Proven Working Personal Assistant Backend + Smart Search & Fallback Logging
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -11,7 +11,14 @@ const CORS_HEADERS = {
 let cachedWorkingModel = null;
 let cachedDiscoveredModels = null;
 let cachedDiscoveredAt = 0;
-const notFoundModels = new Set();
+
+const notFoundModels = new Set([
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro'
+]);
 const quotaCooldownMap = new Map();
 
 function isModelCoolingDown(name) {
@@ -24,7 +31,7 @@ function isModelCoolingDown(name) {
   return true;
 }
 
-function markModelCooldown(name, ms = 60000) {
+function markModelCooldown(name, ms = 45000) {
   quotaCooldownMap.set(name, Date.now() + ms);
 }
 
@@ -47,7 +54,7 @@ function jsonResponse(status, body) {
   });
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -75,148 +82,106 @@ function getISTDateTime() {
   return { dateStr, timeStr };
 }
 
-function getModelFamily(name) {
+function isSupportedTextModel(name) {
   const n = String(name || '').toLowerCase();
-  if (n.includes('gemma-4') || n.includes('pro')) return 'slow-or-limited';
-  if (n.includes('gemma')) return 'gemma-fast';
-  if (n.includes('lite')) return 'flash-lite';
-  return 'flash';
-}
-
-function diversifyModels(sortedModels) {
-  // Interleave fast model families first; keep slow gemma-4 and low-quota pro models strictly at the end
-  const buckets = {
-    flash: [],
-    'flash-lite': [],
-    'gemma-fast': [],
-    'slow-or-limited': []
-  };
-
-  for (const m of sortedModels) {
-    const fam = getModelFamily(m);
-    if (buckets[fam]) buckets[fam].push(m);
-    else buckets.flash.push(m);
-  }
-
-  const fastOrder = ['flash', 'flash-lite', 'gemma-fast'];
-  const result = [];
-  let added = true;
-
-  while (added) {
-    added = false;
-    for (const key of fastOrder) {
-      if (buckets[key].length > 0) {
-        result.push(buckets[key].shift());
-        added = true;
-      }
-    }
-  }
-
-  return [...result, ...buckets['slow-or-limited']];
-}
-
-async function discoverAvailableModels(apiKey) {
-  const now = Date.now();
+  if (notFoundModels.has(n) || isModelCoolingDown(n)) return false;
   if (
-    Array.isArray(cachedDiscoveredModels) &&
-    cachedDiscoveredModels.length > 0 &&
-    now - cachedDiscoveredAt < 15 * 60 * 1000
+    /embedding|imagen|veo|aqa|tts|audio|robotics|learnlm|image|thinking|omni|transcribe|computer-use|deep-research|argon|carbon|hydrogen|neon|gemma-4|2\.0-|2\.5-pro|2\.5-flash|exp/i.test(
+      n
+    )
   ) {
-    return cachedDiscoveredModels;
+    return false;
   }
+  return (n.startsWith('gemini-') && n.includes('flash')) || n.startsWith('gemma-3-');
+}
 
-  try {
-    const res = await fetchWithTimeout(
-      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=60',
-      { headers: { 'x-goog-api-key': apiKey } },
-      2500
-    );
+function rankModel(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.startsWith('gemini-3.5') && n.includes('flash-lite')) return 100;
+  if (n === 'gemini-flash-latest') return 94;
+  if (n.startsWith('gemini-3') && n.includes('flash') && !n.includes('lite') && !n.includes('preview')) return 92;
+  if (n === 'gemini-flash-lite-latest') return 88;
+  if (n.startsWith('gemini-3') && n.includes('flash-lite') && !n.includes('preview')) return 85;
+  if (n.startsWith('gemini-3') && n.includes('flash')) return 80;
+  if (n.includes('gemma-3-27b')) return 72;
+  if (n.includes('gemma-3-12b')) return 65;
+  return 50;
+}
 
-    if (res.ok) {
-      const data = await res.json();
-      const rawModels = Array.isArray(data?.models) ? data.models : [];
-      const usable = rawModels
-        .filter(
-          (m) =>
-            Array.isArray(m.supportedGenerationMethods) &&
-            m.supportedGenerationMethods.includes('generateContent') &&
-            /gemini|gemma/i.test(m.name || '') &&
-            !/embedding|imagen|image|veo|tts|audio|robotics|computer-use|deep-research|aqa|vision|learnlm/i.test(
-              m.name || ''
-            )
-        )
-        .map((m) => String(m.name || '').replace(/^models\//, ''))
-        .filter(Boolean);
+function diversifyModelPool(list) {
+  const unique = [...new Set(list.filter(Boolean))];
+  const primaryLite = unique.find((m) => /flash-lite/i.test(m));
+  const primaryFlash = unique.find((m) => /flash/i.test(m) && !/lite/i.test(m));
+  const backupLite = unique.find((m) => /flash-lite/i.test(m) && m !== primaryLite);
+  const backupGemma = unique.find((m) => /gemma-3/i.test(m));
 
-      if (usable.length > 0) {
-        const score = (name) => {
-          const n = name.toLowerCase();
-          if (n === 'gemini-flash-latest') return 1;
-          if (n === 'gemini-2.5-flash') return 2;
-          if (n === 'gemini-2.0-flash') return 3;
-          if (n === 'gemini-flash-lite-latest') return 4;
-          if (n === 'gemini-2.5-flash-lite') return 5;
-          if (n === 'gemini-2.0-flash-lite') return 6;
-          if (n.includes('flash') && !n.includes('lite') && !n.includes('exp')) return 7;
-          if (n.includes('flash-lite') && !n.includes('exp')) return 8;
-          if (n.includes('gemma-3-12b')) return 9;
-          if (n.includes('gemma-3-27b')) return 10;
-          if (n.includes('gemma-3-4b')) return 11;
-          if (n.includes('gemma-3')) return 12;
-          if (n.includes('gemma-4')) return 16;
-          if (n.includes('pro')) return 18;
-          return 15;
-        };
+  const ordered = [primaryLite, primaryFlash, backupLite, backupGemma, ...unique].filter(Boolean);
+  return [...new Set(ordered)];
+}
 
-        const uniqueSorted = [...new Set(usable)].sort((a, b) => score(a) - score(b));
-        const diversified = diversifyModels(uniqueSorted);
-        cachedDiscoveredModels = diversified;
-        cachedDiscoveredAt = now;
-        console.log('[Vikash AI Models] Discovered live models:', diversified.slice(0, 8).join(', '));
-        return diversified;
-      }
-    }
-  } catch (err) {
-    console.log(
-      '[Vikash AI Fallback] Live model discovery failed -> using safe defaults:',
-      err?.message || 'error'
-    );
-  }
-
-  return [
+function getDefaultCandidateModels() {
+  const base = [
+    'gemini-3.5-flash-lite',
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
-    'gemini-2.0-flash',
-    'gemini-2.0-flash-lite',
     'gemma-3-27b-it',
-    'gemma-3-12b-it'
-  ];
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite-preview'
+  ].filter((m) => !isModelCoolingDown(m) && !notFoundModels.has(m));
+
+  const fallbackPool =
+    base.length > 0
+      ? base
+      : ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemma-3-27b-it'];
+
+  if (cachedWorkingModel && !isModelCoolingDown(cachedWorkingModel) && !notFoundModels.has(cachedWorkingModel)) {
+    return diversifyModelPool([cachedWorkingModel, ...fallbackPool.filter((m) => m !== cachedWorkingModel)]);
+  }
+  return diversifyModelPool(fallbackPool);
 }
 
-async function getOrderedCandidateModels(apiKey, preferSearchCapable = false) {
-  const discovered = await discoverAvailableModels(apiKey);
-  const valid = discovered.filter((m) => !notFoundModels.has(m));
-  const healthy = valid.filter((m) => !isModelCoolingDown(m));
-  const cooling = valid.filter((m) => isModelCoolingDown(m));
+async function getCandidateModels(apiKey) {
+  const now = Date.now();
+  if (!cachedDiscoveredModels || now - cachedDiscoveredAt > 10 * 60 * 1000) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://generativelanguage.googleapis.com/v1beta/models',
+        { headers: { 'x-goog-api-key': apiKey } },
+        1400
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const valid = (data.models || [])
+          .filter(
+            (m) =>
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent')
+          )
+          .map((m) => m.name.replace(/^models\//, ''))
+          .filter(isSupportedTextModel)
+          .sort((a, b) => rankModel(b) - rankModel(a));
 
-  let ordered = healthy.length > 0 ? [...healthy, ...cooling] : valid;
-  if (ordered.length === 0) ordered = discovered;
-
-  if (
-    cachedWorkingModel &&
-    !notFoundModels.has(cachedWorkingModel) &&
-    !isModelCoolingDown(cachedWorkingModel)
-  ) {
-    ordered = [cachedWorkingModel, ...ordered.filter((m) => m !== cachedWorkingModel)];
+        if (valid.length > 0) {
+          cachedDiscoveredModels = valid;
+          cachedDiscoveredAt = Date.now();
+        }
+      }
+    } catch (err) {
+      console.log('[Vikash AI Fallback] Model discovery failed -> using default candidate pool:', err?.message || 'error');
+    }
   }
 
-  if (preferSearchCapable) {
-    const geminiFirst = ordered.filter((m) => !m.toLowerCase().includes('gemma'));
-    const gemmaLater = ordered.filter((m) => m.toLowerCase().includes('gemma'));
-    ordered = [...geminiFirst, ...gemmaLater];
-  }
+  const pool =
+    cachedDiscoveredModels && cachedDiscoveredModels.length > 0
+      ? cachedDiscoveredModels.filter((m) => !isModelCoolingDown(m) && !notFoundModels.has(m))
+      : getDefaultCandidateModels();
 
-  return ordered;
+  const diversified = diversifyModelPool(pool.length > 0 ? pool : getDefaultCandidateModels());
+
+  if (cachedWorkingModel && !isModelCoolingDown(cachedWorkingModel) && !notFoundModels.has(cachedWorkingModel)) {
+    return [cachedWorkingModel, ...diversified.filter((m) => m !== cachedWorkingModel)];
+  }
+  return diversified;
 }
 
 function classifyUserIntent(message, chatMode = 'default') {
@@ -239,7 +204,7 @@ function classifyUserIntent(message, chatMode = 'default') {
   const asksAboutProjects =
     !isGeneralCodingQuestion &&
     (/(?:^|\s)(?:projects?|प्रोजेक्ट्स?|प्रोजेक्ट)(?:$|\s|[?!.,])/i.test(m) ||
-      (/बनाया|banaya|work|kaam|काम/i.test(m) && asksAboutVikash));
+      (/बनाया|banaya/i.test(m) && asksAboutVikash));
 
   const needsGitHub =
     !isGeneralCodingQuestion &&
@@ -260,7 +225,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     );
 
   const asksExternalUniversityOrSite =
-    /\b(?:aku|aktu|ddu|dddugu|bhu|du|jnu|iit|nit|cbse|bseb|upmsp|ssc|upsc|rrb|nta|sarkari|portal|university|college|result|admit card|syllabus|official|website)\b/i.test(
+    /\b(?:aku|aktu|ddu|dddugu|bhu|du|jnu|iit|nit|cbse|bseb|upmsp|ssc|upsc|rrb|nta|sarkari|portal|university|result|admit card|syllabus|official|website)\b/i.test(
       m
     );
 
@@ -279,28 +244,22 @@ function classifyUserIntent(message, chatMode = 'default') {
     );
 
   const needsAboutBio =
-    !isGreetingOrShort &&
-    (chatMode === 'recruiter' ||
-      needsGitHub ||
-      asksAboutProjects ||
-      asksAboutVikash ||
-      /about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
-        m
-      ));
-
-  // Trigger Google Search cleanly for real-time / web / link / movie / news / video queries
-  // (Saves free-tier Google Search quota on simple greetings, static math, or Vikash's own profile)
-  const explicitlyNeedsWebSearch =
-    asksExternalUniversityOrSite ||
-    /\b(?:news|samachar|खबर|ताजा|latest|today|aaj|आज|weather|mausam|मौसम|temperature|release|रिलीज़|kab aayegi|kb aayegi|kab release|kb release|movie|film|avengers|avangers|doomsday|doonsday|cricket|score|match|ipl|price|rate|gold|bitcoin|stock|election|pm|cm|president|ceo|link|url|youtube|utube|video|lecture|one shot|1 shot|tutorial|download|2025|2026|2027)\b/i.test(
+    !isGreetingOrShort ||
+    chatMode === 'recruiter' ||
+    needsGitHub ||
+    /vikash|विकास|about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
       m
     );
 
-  const isPureVikashPersonalQuery =
-    (needsGitHub || needsInstagramStats || needsFacebookStats || needsSocialLinks || needsAboutBio) &&
-    !explicitlyNeedsWebSearch;
-
-  const needsGoogleSearch = !isGreetingOrShort && !isPureVikashPersonalQuery && explicitlyNeedsWebSearch;
+  const needsGoogleSearch =
+    !isGreetingOrShort &&
+    !needsGitHub &&
+    !needsInstagramStats &&
+    !needsFacebookStats &&
+    (asksExternalUniversityOrSite ||
+      /youtube|utube|यूट्यूब|video|वीडियो|lecture|लेक्चर|one shot|1 shot|tutorial|ट्यूटोरियल|news|ताज़ा|ताजा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab hai|कब है|release|रिलीज़|kab aayegi|kb aayegi|kab release|kb release|movie|film|avengers|avangers|doomsday|doonsday|\blink\b|लिंक|website|वेबसाइट|portal|university|2025|2026|2027/i.test(
+        m
+      ));
 
   return {
     isGreetingOrShort,
@@ -338,7 +297,8 @@ function buildValidGeminiContents(history, userMessage) {
   for (const msg of Array.isArray(history) ? history : []) {
     const role = msg?.role === 'assistant' || msg?.role === 'model' ? 'model' : 'user';
     const text = String(msg?.text || msg?.content || '').trim();
-    if (!text || text.includes('Something went wrong')) continue;
+    if (!text) continue;
+    if (text.includes('Something went wrong')) continue;
 
     if (cleaned.length === 0 && role === 'model') continue;
 
@@ -380,11 +340,11 @@ async function fetchGitHubData() {
 
   try {
     const [profileRes, reposRes] = await Promise.all([
-      fetchWithTimeout(`https://api.github.com/users/${encodeURIComponent(username)}`, { headers }, 2600),
+      fetchWithTimeout(`https://api.github.com/users/${encodeURIComponent(username)}`, { headers }, 2500),
       fetchWithTimeout(
         `https://api.github.com/users/${encodeURIComponent(username)}/repos?sort=pushed&per_page=12`,
         { headers },
-        2600
+        2500
       )
     ]);
 
@@ -437,10 +397,7 @@ async function fetchGitHubData() {
     cachedGithubAt = now;
     return cachedGithub;
   } catch (err) {
-    console.log(
-      '[Vikash AI Fallback] GitHub API fetch failed -> using cached data if available:',
-      err?.message || 'error'
-    );
+    console.log('[Vikash AI Fallback] GitHub API failed -> using cache if available:', err?.message || 'error');
     return cachedGithub;
   }
 }
@@ -460,11 +417,11 @@ async function fetchInstagramData() {
     const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, mRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 2800),
-      fetchWithTimeout(mediaUrl, {}, 3500)
+      fetchWithTimeout(profileUrl, {}, 3000),
+      fetchWithTimeout(mediaUrl, {}, 3800)
     ]);
     if (!pRes.ok) {
-      console.log(`[Vikash AI Fallback] Instagram API HTTP ${pRes.status} -> using cached data if available`);
+      console.log(`[Vikash AI Fallback] Instagram API HTTP ${pRes.status} -> using cache if available`);
       return cachedInstagram;
     }
     const profile = await pRes.json();
@@ -495,10 +452,7 @@ async function fetchInstagramData() {
     cachedInstagramAt = now;
     return cachedInstagram;
   } catch (err) {
-    console.log(
-      '[Vikash AI Fallback] Instagram API fetch exception -> using cached data if available:',
-      err?.message || 'error'
-    );
+    console.log('[Vikash AI Fallback] Instagram API exception -> using cache if available:', err?.message || 'error');
     return cachedInstagram;
   }
 }
@@ -518,11 +472,11 @@ async function fetchFacebookData() {
     const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,reactions.summary(true),likes.summary(true),comments.summary(true)&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, postsRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 2800),
-      fetchWithTimeout(postsUrl, {}, 3500)
+      fetchWithTimeout(profileUrl, {}, 3000),
+      fetchWithTimeout(postsUrl, {}, 3800)
     ]);
     if (!pRes.ok) {
-      console.log(`[Vikash AI Fallback] Facebook API HTTP ${pRes.status} -> using cached data if available`);
+      console.log(`[Vikash AI Fallback] Facebook API HTTP ${pRes.status} -> using cache if available`);
       return cachedFacebook;
     }
     const profile = await pRes.json();
@@ -557,10 +511,7 @@ async function fetchFacebookData() {
     cachedFacebookAt = now;
     return cachedFacebook;
   } catch (err) {
-    console.log(
-      '[Vikash AI Fallback] Facebook API fetch exception -> using cached data if available:',
-      err?.message || 'error'
-    );
+    console.log('[Vikash AI Fallback] Facebook API exception -> using cache if available:', err?.message || 'error');
     return cachedFacebook;
   }
 }
@@ -678,7 +629,7 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
   }
 
   sections.push(
-    'NOTE: Use these exact live Likes, Comments, Dates, and Links. If asked about Reel views, share exact Likes & Comments and mention Instagram API does not expose live view count.'
+    'NOTE: Always answer using these exact live Likes, Comments, Dates, and Links. If asked for the oldest PHOTO specifically, use [OLDEST PHOTO] (not a Reel/Video). If asked about Reel/Post views specifically, give the exact live Likes & Comments from above and politely mention that Instagram API only provides Likes & Comments (not live view count).'
   );
 
   return sections.join('\n\n');
@@ -735,7 +686,7 @@ function getSupabaseCredentials() {
   return { url, keys };
 }
 
-async function supabaseRequest(path, options = {}, timeoutMs = 2400) {
+async function supabaseRequest(path, options = {}, timeoutMs = 2500) {
   const { url, keys } = getSupabaseCredentials();
   if (!url || keys.length === 0) {
     return { ok: false, status: 0, data: null, error: 'Missing SUPABASE_URL or API key' };
@@ -795,17 +746,14 @@ async function fetchLiveCustomNotes() {
   const res = await supabaseRequest(
     'vikash_custom_notes?select=category,note_text,created_at&order=created_at.desc&limit=40',
     { method: 'GET' },
-    1100
+    950
   );
   if (res.ok && Array.isArray(res.data)) {
     cachedCustomNotes = res.data;
     cachedCustomNotesAt = now;
     return res.data;
   }
-  console.log(
-    '[Vikash AI Fallback] Supabase custom notes fetch skipped/failed -> using cached notes:',
-    res.error || 'empty'
-  );
+  console.log('[Vikash AI Fallback] Supabase custom notes failed -> using cached notes:', res.error || 'empty');
   return cachedCustomNotes || [];
 }
 
@@ -904,7 +852,7 @@ function formatNoteRelativeAge(createdAtIso) {
   return `Saved on: ${savedDateStr} (${ageLabel})`;
 }
 
-function buildSystemPrompt({
+function buildModularSystemPrompt({
   intent,
   userMessage,
   chatMode,
@@ -920,38 +868,38 @@ function buildSystemPrompt({
   ist
 }) {
   const lines = [
-    'You are "Vikash AI" — both a smart Universal AI Assistant and the official Personal Assistant of Vikash Kumar Gupta.',
-    `CORE RULES:
-1. Identity: You are Vikash AI (created by Vikash), NEVER Vikash himself. Always refer to Vikash in the third person ("विकास", "वे", "उनका").
-2. Language & Script: Reply in natural Hindi/Hinglish (or pure English if asked in English). Write Hindi words in Devanagari and keep English/technical terms in English. Strictly use ONLY Devanagari and Latin scripts (never Urdu/Arabic/Bengali).
-3. Clean Formatting: Never use LaTeX ($ or \\frac); write clean plain math (e.g., 800 × 20 / 100 = ₹160). Finish every sentence completely.
-4. Smart Search & Query Rewriting: Current IST date/time is ${ist.dateStr}, ${ist.timeStr}. Users often speak via voice-to-text with typos or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First understand the conversation context, fix typos/entities, and form clean English search queries when using google_search. For movie/game/event release dates or live facts, ALWAYS verify the latest updated/rescheduled date via google_search rather than old memory, and compare it with today's date (${ist.dateStr}). For YouTube videos/lectures, NEVER invent or guess an 11-character watch?v= ID; share a direct youtube.com/watch?v= URL ONLY if verified verbatim in search results, otherwise suggest the best verified YouTube channel/playlist name and search keywords. For weather without a city or GPS location, ask which city they want.
-5. Vikash Facts: Only use verified facts below for Vikash; never guess. Mention personal details (like friend Akash) only when asked about his personal life.`
+    'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
+    'STRICT IDENTITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Even if a user asks "अपने बारे में बताओ", introduce yourself as Vikash AI (created by Vikash Kumar Gupta) and ALWAYS refer to Vikash in the THIRD PERSON ("विकास", "वे", "उनका") — NEVER say "मेरा जन्म 6 जून को हुआ" or "मेरे दोस्त का नाम आकाश है".',
+    'Style & Script Rules: Friendly, smart, natural conversational Hindi/Hinglish (or pure English if the user asks in English). ALWAYS write Hindi words in clean Devanagari script (e.g., "सबसे बड़ा या सबसे छोटा एलिमेंट ढूँढते हैं") and keep English/technical terms in English script (e.g., "Heap Sort", "Binary Tree", "React", "API"). Strictly use ONLY Devanagari and Latin (English) scripts — NEVER output Urdu, Arabic, or Bengali characters.',
+    'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
+    `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For movie/game/event release dates (like Avengers: Doomsday) or live facts, ALWAYS verify the latest UPDATED / RESCHEDULED official release date from google_search instead of relying on outdated training memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}) before saying whether it has released or is upcoming. CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID (and never output youtube.com/results?search_query=...). Share a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; if no verified direct video URL is returned, still give a helpful answer by recommending the best YouTube channel/playlist name and exact search keywords. For weather questions without a city or GPS location, ask which city's weather they want.`,
+    'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, and projects — mention personal details (like friend Akash, relationship status, or exams) ONLY when the visitor specifically asks about his personal life, friends, or current status.',
+    `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
   ];
 
   if (visitorName && visitorName !== 'Visitor') {
-    lines.push(`Visitor Name: ${visitorName}.`);
+    lines.push(`Visitor Name: ${visitorName} (address them naturally by name when appropriate).`);
   }
 
   if (chatMode === 'recruiter') {
     lines.push(
-      "Mode: Portfolio / Recruiter Showcase — highlight Vikash's B.Tech AIML, MERN + AI projects, and invite connection."
+      "MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, and invite them to connect."
     );
   }
 
   if (isLiveCall) {
     lines.push(
-      'Mode: LIVE VOICE CALL — start with a crisp 5–8 word first sentence, followed by 1–2 short conversational sentences. No markdown lists, tables, or raw URLs.'
+      'MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Start with a very short, direct first sentence (5 to 8 words) so voice playback begins immediately, followed by 1 to 2 crisp conversational sentences (2 to 3 short sentences total). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, fast, and natural.'
     );
   } else {
     lines.push(
-      `Smart UI Boxes (use only when helpful):
-- Code/Commands: fenced code block (\`\`\`lang ... \`\`\`)
-- Ready-to-copy text (emails, messages, captions, prompts): :::copy Title\\n...\\n:::
-- Step-by-step math: :::math Title\\n...\\nFinal Answer: ...\\n:::
-- Tips/Warnings: :::tip Title\\n...\\n::: or :::warning Title\\n...\\n:::
-- Quotes/Shayari: :::quote Title\\n...\\n:::
-- Comparisons: Markdown table (| Col 1 | Col 2 |)`
+      `SMART UI BOXES (Use ONLY when helpful, keep normal chat as plain text):
+- For programming code or terminal commands: use fenced code blocks (\`\`\`language ... \`\`\`).
+- For ready-to-copy text requested by the user (emails, WhatsApp messages, captions, bios, cover letters, prompts): wrap inside :::copy Short Title\\n...\\n:::
+- For step-by-step math solutions: wrap inside :::math Short Title\\n...\\nFinal Answer: ...\\n::: (still NO LaTeX, plain math text only).
+- For important tips, takeaways, or warnings: wrap inside :::tip Short Title\\n...\\n::: or :::warning Short Title\\n...\\n:::
+- For shayari, quotes, or poems: wrap inside :::quote Short Title\\n...\\n:::
+- For comparisons or structured data: use a clean Markdown table (| Col 1 | Col 2 |).`
     );
   }
 
@@ -961,7 +909,7 @@ function buildSystemPrompt({
     );
   }
 
-  if (customKnowledge && intent.needsAboutBio) {
+  if (customKnowledge && (!intent.isGreetingOrShort || intent.needsAboutBio)) {
     lines.push(`ABOUT VIKASH (VERIFIED):\n${customKnowledge.aboutMe || ''}`);
     if (Array.isArray(customKnowledge.education)) {
       const compactEdu = customKnowledge.education
@@ -970,7 +918,7 @@ function buildSystemPrompt({
             `- ${e.level}: ${e.course} @ ${e.institute} (${e.passingYear || e.duration || ''}${e.percentage ? `, ${e.percentage}` : ''})`
         )
         .join('\n');
-      lines.push(`EDUCATION:\n${compactEdu}`);
+      lines.push(`EDUCATION (VERIFIED):\n${compactEdu}`);
     }
     if (Array.isArray(customKnowledge.trainingsAndAwards)) {
       const compactTrainings = customKnowledge.trainingsAndAwards
@@ -979,13 +927,13 @@ function buildSystemPrompt({
             `- ${t.title} @ ${t.organization} (${t.when || t.duration})${t.award ? ` — Award: ${t.award}` : ''}`
         )
         .join('\n');
-      lines.push(`TRAININGS & AWARDS:\n${compactTrainings}`);
+      lines.push(`TRAININGS, CERTIFICATES & AWARDS (VERIFIED):\n${compactTrainings}`);
     }
     if (Array.isArray(customKnowledge.skills)) {
-      lines.push(`SKILLS: ${customKnowledge.skills.join(', ')}`);
+      lines.push(`SKILLS (VERIFIED): ${customKnowledge.skills.join(', ')}`);
     }
     if (Array.isArray(customKnowledge.highlights)) {
-      lines.push(`HIGHLIGHTS:\n- ${customKnowledge.highlights.join('\n- ')}`);
+      lines.push(`HIGHLIGHTS (VERIFIED):\n- ${customKnowledge.highlights.join('\n- ')}`);
     }
   }
 
@@ -993,10 +941,12 @@ function buildSystemPrompt({
     const formattedNotes = liveSupabaseNotes
       .map((n) => {
         const timeTag = formatNoteRelativeAge(n.created_at);
-        return `- [${timeTag ? `${timeTag} | ` : ''}${n.category || 'General'}]: ${n.note_text}`;
+        return `- [${timeTag ? `${timeTag} | ` : ''}Category: ${n.category || 'General'}]: ${n.note_text}`;
       })
       .join('\n');
-    lines.push(`LIVE NOTES BY VIKASH (Compare note dates with ${ist.dateStr}):\n${formattedNotes}`);
+    lines.push(
+      `LIVE NOTES ADDED BY VIKASH (Compare each note's "Saved on" date against TODAY'S DATE "${ist.dateStr}" — if a note mentions an event/exam/month that has already passed as of today, treat it as a PAST update from that date, NOT as something happening right now!):\n${formattedNotes}`
+    );
   }
 
   if (intent.needsGitHub) {
@@ -1016,7 +966,7 @@ function buildSystemPrompt({
   if (intent.needsInstagramStats) {
     const igSummary = igData
       ? formatInstagramSummaryForPrompt(igData, userMessage)
-      : 'Instagram Graph API is not connected yet.';
+      : 'Instagram Graph API is not connected yet (tell the user politely that live Instagram stats will appear once IG token is connected, and share the Instagram profile link if available).';
     lines.push(`INSTAGRAM DATA (LIVE):\n${igSummary}`);
   }
 
@@ -1043,9 +993,12 @@ function buildSystemPrompt({
       .map(([k, v]) => `- ${k}: ${v}`)
       .join('\n');
 
-    lines.push(`VERIFIED LINKS FOR VIKASH:\n${availableLinks}`);
+    lines.push(`VERIFIED LINKS (Only share URLs listed here for Vikash):\n${availableLinks}`);
   }
 
+  lines.push(
+    'Always finish your thoughts/sentences completely (never cut off mid-sentence). Keep replies clear and well-structured. If the visitor asks for ONLY the latest/last project or one specific project, answer ONLY about that requested project — do not list other unrelated projects unless asked.'
+  );
   return lines.join('\n\n');
 }
 
@@ -1182,145 +1135,145 @@ function buildGracefulOfflineReply(message) {
   return '';
 }
 
-function buildGeminiPayload(modelName, systemInstruction, contents, withSearch, maxTokens) {
-  const isGemma = modelName.toLowerCase().includes('gemma');
-
-  if (isGemma) {
-    return {
-      contents: [
-        { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
-        { role: 'model', parts: [{ text: 'Understood.' }] },
-        ...contents
-      ],
-      generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
-    };
-  }
-
-  const payload = {
-    systemInstruction: { parts: [{ text: systemInstruction }] },
-    contents,
-    generationConfig: {
-      temperature: withSearch ? 0.25 : 0.45,
-      maxOutputTokens: maxTokens
-    }
-  };
-
-  if (withSearch) {
-    payload.tools = [{ google_search: {} }];
-  }
-
-  return payload;
-}
-
 async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
   const cleanKey = String(apiKey || '').trim();
-  const candidates = await getOrderedCandidateModels(cleanKey, useSearch);
+  const models = await getCandidateModels(cleanKey);
   const errors = [];
   const failedThisTurn = new Set();
+  const transient503Models = [];
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  // Try models ONE BY ONE (sequentially) to protect free-tier quota from parallel 429 exhaustion
-  const maxTries = Math.min(candidates.length, 4);
-
-  for (let i = 0; i < maxTries; i += 1) {
-    const modelName = candidates[i];
+  const attemptSingleModel = async (modelName, withSearch, timeoutMs) => {
     const isGemma = modelName.toLowerCase().includes('gemma');
-    // Only attach google_search on the first 2 non-Gemma attempts; later backups answer cleanly without tool overhead
-    const tryWithSearch = Boolean(useSearch && !isGemma && i < 2);
-    const timeoutMs = tryWithSearch ? 7000 : 5500;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
-    const payload = buildGeminiPayload(modelName, systemInstruction, contents, tryWithSearch, maxTokens);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const payload = isGemma
+      ? {
+          contents: [
+            { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
+            { role: 'model', parts: [{ text: 'Understood.' }] },
+            ...contents
+          ],
+          generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
+        }
+      : {
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents,
+          generationConfig: {
+            temperature: withSearch ? 0.25 : 0.45,
+            maxOutputTokens: maxTokens
+          }
+        };
+
+    if (withSearch && !isGemma) {
+      payload.tools = [{ google_search: {} }];
+    }
 
     try {
-      const res = await fetchWithTimeout(
-        endpoint,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': cleanKey
-          },
-          body: JSON.stringify(payload)
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey
         },
-        timeoutMs
-      );
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
 
       if (res.ok && res.body) {
         cachedWorkingModel = modelName;
-        return { ok: true, response: res, modelUsed: modelName, failedThisTurn };
+        return { ok: true, response: res, modelUsed: modelName, controller };
       }
 
       const errTxt = await res.text().catch(() => '');
-      const shortErr = `${modelName}(${res.status}${tryWithSearch ? '+search' : ''}): ${errTxt.slice(0, 70)}`;
-      errors.push(shortErr);
+      errors.push(`${modelName}[search=${withSearch}](${res.status}): ${errTxt.slice(0, 80)}`);
 
       if (res.status === 404) {
         notFoundModels.add(modelName);
+        failedThisTurn.add(modelName);
       } else if (res.status === 429) {
         markModelCooldown(modelName, 60000);
-      } else if (res.status === 400 && tryWithSearch) {
-        // Model rejected google_search tool -> retry this exact model immediately without search
-        console.log(`[Vikash AI Fallback] ${modelName} rejected search tool (400) -> retrying without search`);
-        const retryPayload = buildGeminiPayload(modelName, systemInstruction, contents, false, maxTokens);
-        const retryRes = await fetchWithTimeout(
-          endpoint,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': cleanKey
-            },
-            body: JSON.stringify(retryPayload)
-          },
-          5500
-        );
-        if (retryRes.ok && retryRes.body) {
-          cachedWorkingModel = modelName;
-          return { ok: true, response: retryRes, modelUsed: modelName, failedThisTurn };
-        }
+        failedThisTurn.add(modelName);
+      } else if (res.status === 503) {
+        transient503Models.push(modelName);
+      } else if (res.status === 400 || res.status === 500) {
+        failedThisTurn.add(modelName);
       }
-
-      failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      console.log(`[Vikash AI Fallback] SSE attempt #${i + 1} failed (${shortErr}) -> trying next model`);
+      throw new Error(`HTTP ${res.status}`);
     } catch (err) {
-      const reason = err?.name === 'AbortError' ? 'timeout' : err?.message || 'network error';
-      errors.push(`${modelName}(${reason})`);
+      clearTimeout(timer);
+      if (err?.name === 'AbortError') {
+        errors.push(`${modelName}[search=${withSearch}]: timeout`);
+      }
       failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      console.log(`[Vikash AI Fallback] SSE attempt #${i + 1} exception (${modelName}: ${reason}) -> trying next model`);
+      throw err;
+    }
+  };
+
+  const wave1 = models.slice(0, 2);
+  if (wave1.length > 0) {
+    try {
+      const winner = await Promise.any(
+        wave1.map((m) => attemptSingleModel(m, useSearch && !m.includes('gemma'), useSearch ? 6500 : 4500))
+      );
+      return { ok: true, response: winner.response, modelUsed: winner.modelUsed, failedThisTurn };
+    } catch {
+      console.log('[Vikash AI Fallback] Wave-1 SSE failed -> falling back to Wave-2 (Gemma/Backup):', errors.join(' | '));
     }
   }
 
-  return {
-    ok: false,
-    errorText: errors.join(' | ') || 'All SSE models failed',
-    failedThisTurn
-  };
+  const wave2 = [...new Set(['gemma-3-27b-it', 'gemma-3-12b-it', ...models.slice(2)])].filter(
+    (m) => !wave1.includes(m) && !failedThisTurn.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
+  );
+  if (wave2.length > 0) {
+    try {
+      const winner2 = await Promise.any(
+        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, 5000))
+      );
+      console.log(`[Vikash AI Fallback] Wave-2 SSE succeeded with ${winner2.modelUsed}`);
+      return { ok: true, response: winner2.response, modelUsed: winner2.modelUsed, failedThisTurn };
+    } catch {
+      console.log('[Vikash AI Fallback] Wave-2 SSE also failed -> moving to Buffered Rescue:', errors.join(' | '));
+    }
+  }
+
+  return { ok: false, errorText: errors.join(' | '), failedThisTurn, transient503Models };
 }
 
-async function callGeminiBufferedRescue(
-  apiKey,
-  systemInstruction,
-  contents,
-  skipModels = new Set(),
-  preferredFirstModel = null
-) {
+async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipModels = new Set()) {
   const cleanKey = String(apiKey || '').trim();
-  const allOrdered = await getOrderedCandidateModels(cleanKey, false);
-  const unskipped = allOrdered.filter((m) => !skipModels.has(m));
-  let candidates = [...unskipped, ...allOrdered.filter((m) => skipModels.has(m))];
-
-  // If a model returned HTTP 200 with empty SSE stream (e.g. google_search empty), retry it first without search
-  if (preferredFirstModel && !notFoundModels.has(preferredFirstModel)) {
-    candidates = [preferredFirstModel, ...candidates.filter((m) => m !== preferredFirstModel)];
-  }
-  candidates = candidates.slice(0, 4);
+  const allModels = await getCandidateModels(cleanKey);
+  const prioritizedPool = [...new Set(['gemma-3-27b-it', 'gemma-3-12b-it', ...allModels])].filter(
+    (m) => !skipModels.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
+  );
+  const pool =
+    prioritizedPool.length > 0
+      ? prioritizedPool
+      : ['gemma-3-27b-it', 'gemma-3-12b-it', 'gemini-flash-latest'];
   const errors = [];
 
-  for (const modelName of candidates) {
+  for (const modelName of pool.slice(0, 3)) {
+    const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
-    const payload = buildGeminiPayload(modelName, systemInstruction, contents, false, 4096);
+    const payload = isGemma
+      ? {
+          contents: [
+            { role: 'user', parts: [{ text: `INSTRUCTIONS:\n${systemInstruction}` }] },
+            { role: 'model', parts: [{ text: 'Understood.' }] },
+            ...contents
+          ],
+          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+        }
+      : {
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents,
+          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+        };
 
     try {
       const res = await fetchWithTimeout(
@@ -1333,35 +1286,32 @@ async function callGeminiBufferedRescue(
           },
           body: JSON.stringify(payload)
         },
-        5000
+        7500
       );
 
-      if (!res.ok) {
+      if (res.ok) {
+        const data = await res.json();
+        const text =
+          data?.candidates?.[0]?.content?.parts
+            ?.filter((p) => typeof p.text === 'string' && !p.thought)
+            .map((p) => p.text)
+            .join('')
+            .trim() || '';
+        if (text) {
+          cachedWorkingModel = modelName;
+          return { ok: true, text, modelUsed: modelName };
+        }
+      } else {
+        const errTxt = await res.text().catch(() => '');
+        errors.push(`rescue-${modelName}(${res.status}): ${errTxt.slice(0, 90)}`);
         if (res.status === 404) notFoundModels.add(modelName);
-        if (res.status === 429) markModelCooldown(modelName, 60000);
-        errors.push(`rescue-${modelName}(${res.status})`);
-        continue;
+        if (res.status === 429) markModelCooldown(modelName, 45000);
       }
-
-      const data = await res.json();
-      const text =
-        data?.candidates?.[0]?.content?.parts
-          ?.filter((p) => typeof p.text === 'string' && !p.thought)
-          .map((p) => p.text)
-          .join('')
-          .trim() || '';
-
-      if (text) {
-        cachedWorkingModel = modelName;
-        return { ok: true, text, modelUsed: modelName };
-      }
-      errors.push(`rescue-${modelName}(empty)`);
     } catch (err) {
-      errors.push(`rescue-${modelName}(${err?.name === 'AbortError' ? 'timeout' : 'err'})`);
+      errors.push(`rescue-${modelName}: ${err?.message}`);
     }
   }
-
-  return { ok: false, errorText: errors.join(' | ') || 'Rescue failed' };
+  return { ok: false, errorText: errors.join(' | ') };
 }
 
 export default async (req) => {
@@ -1393,7 +1343,7 @@ export default async (req) => {
       );
       return jsonResponse(200, {
         success: true,
-        session: res.ok && Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null
+        session: res.ok ? res.data?.[0] || null : null
       });
     }
 
@@ -1465,7 +1415,7 @@ export default async (req) => {
     const effectiveVisitorName =
       detectedName || (body.visitorName && body.visitorName !== 'Visitor' ? body.visitorName : 'Visitor');
 
-    const systemInstruction = buildSystemPrompt({
+    const systemInstruction = buildModularSystemPrompt({
       intent,
       userMessage,
       chatMode,
@@ -1506,7 +1456,11 @@ export default async (req) => {
     );
 
     if (!sseResult.ok) {
-      console.log('[Vikash AI Fallback] Primary SSE Stream failed -> switching to Buffered Rescue:', sseResult.errorText);
+      if (Array.isArray(sseResult.transient503Models) && sseResult.transient503Models.length > 0) {
+        console.log('[Vikash AI Fallback] 503 busy detected -> waiting 750ms before Buffered Rescue');
+        await new Promise((r) => setTimeout(r, 750));
+      }
+
       const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, sseResult.failedThisTurn);
       const gracefulText = !rescue.ok ? buildGracefulOfflineReply(userMessage) : '';
       const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
@@ -1565,7 +1519,7 @@ export default async (req) => {
       }
 
       const combinedErr = `${sseResult.errorText} | ${rescue.errorText || ''}`;
-      console.log('[Vikash AI Fallback] All AI models & rescue failed -> sending error fallback:', combinedErr);
+      console.log('[Vikash AI Fallback] All models & rescue failed -> sending error fallback:', combinedErr);
       const encoder = new TextEncoder();
       const errStream = new ReadableStream({
         start(controller) {
@@ -1653,29 +1607,32 @@ export default async (req) => {
               `[Vikash AI Fallback] Empty SSE stream from ${sseResult.modelUsed} -> triggering Buffered Rescue`
             );
             const skipSet = new Set(sseResult.failedThisTurn || []);
+            if (sseResult.modelUsed) skipSet.add(sseResult.modelUsed);
             if (cachedWorkingModel === sseResult.modelUsed) cachedWorkingModel = null;
 
-            const rescue = await callGeminiBufferedRescue(
-              apiKey,
-              systemInstruction,
-              contents,
-              skipSet,
-              sseResult.modelUsed
-            );
+            const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipSet);
             if (rescue.ok && rescue.text) {
               console.log(`[Vikash AI Fallback] Empty stream rescued by ${rescue.modelUsed}`);
               fullReply = rescue.text;
               sendEvent({ type: 'delta', text: fullReply });
             } else {
-              console.log('[Vikash AI Fallback] Empty stream rescue also failed:', rescue.errorText || '');
-              sendEvent({
-                type: 'done',
-                isError: true,
-                debugError: `Empty stream from ${sseResult.modelUsed} | ${rescue.errorText || ''}`,
-                reply: 'Something went wrong, please try again.'
-              });
-              controller.close();
-              return;
+              console.log('[Vikash AI Fallback] Filtered rescue failed -> retrying with full model pool');
+              const rescueAny = await callGeminiBufferedRescue(apiKey, systemInstruction, contents);
+              if (rescueAny.ok && rescueAny.text) {
+                console.log(`[Vikash AI Fallback] Empty stream rescued by fallback pool (${rescueAny.modelUsed})`);
+                fullReply = rescueAny.text;
+                sendEvent({ type: 'delta', text: fullReply });
+              } else {
+                console.log('[Vikash AI Fallback] Empty stream rescue failed completely');
+                sendEvent({
+                  type: 'done',
+                  isError: true,
+                  debugError: `Empty stream from ${sseResult.modelUsed} | ${rescue.errorText || ''} | ${rescueAny.errorText || ''}`,
+                  reply: 'Something went wrong, please try again.'
+                });
+                controller.close();
+                return;
+              }
             }
           }
 
