@@ -5,7 +5,8 @@ export const API_ENDPOINTS = {
   CHAT: '/.netlify/functions/personalChat',
   TTS: '/.netlify/functions/tts',
   ADMIN: '/.netlify/functions/adminDashboard',
-  LINK_PREVIEW: '/.netlify/functions/linkPreview'
+  LINK_PREVIEW: '/.netlify/functions/linkPreview',
+  IMAGE_ENGINE: '/.netlify/functions/imageEngine'
 };
 
 export const APP_CONFIG = {

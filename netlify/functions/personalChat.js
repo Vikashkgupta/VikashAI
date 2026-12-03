@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Proven Working Personal Assistant Backend + LinkedIn Archive + Smart Search & Fallback Logging
+// Vikash AI — Proven Working Personal Assistant Backend + LinkedIn Archive + Multi-Image Vision (up to 10) + Supabase Archive Logging
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -316,7 +316,7 @@ function detectVisitorNameFromText(text) {
   return '';
 }
 
-function buildValidGeminiContents(history, userMessage) {
+function buildValidGeminiContents(history, userMessage, attachedImages = []) {
   const cleaned = [];
 
   for (const msg of Array.isArray(history) ? history : []) {
@@ -334,13 +334,35 @@ function buildValidGeminiContents(history, userMessage) {
     }
   }
 
-  const finalUserText = String(userMessage || 'Namaste!').trim();
+  const validImages = (Array.isArray(attachedImages) ? attachedImages : [])
+    .filter((img) => img && img.data && img.mimeType)
+    .slice(0, 10);
+
+  const finalUserText = String(
+    userMessage ||
+      (validImages.length > 1
+        ? `इन ${validImages.length} इमेजेज़ को ध्यान से देखकर विस्तार से बताइए।`
+        : validImages.length === 1
+        ? 'इस इमेज को ध्यान से देखकर विस्तार से समझाइए।'
+        : 'Namaste!')
+  ).trim();
+
+  const imageParts = validImages.map((img) => ({
+    inlineData: {
+      mimeType: String(img.mimeType),
+      data: String(img.data)
+    }
+  }));
+
   if (cleaned.length > 0 && cleaned[cleaned.length - 1].role === 'user') {
     if (cleaned[cleaned.length - 1].parts[0].text !== finalUserText) {
       cleaned[cleaned.length - 1].parts[0].text += '\n' + finalUserText;
     }
+    if (imageParts.length > 0) {
+      cleaned[cleaned.length - 1].parts.push(...imageParts);
+    }
   } else {
-    cleaned.push({ role: 'user', parts: [{ text: finalUserText }] });
+    cleaned.push({ role: 'user', parts: [{ text: finalUserText }, ...imageParts] });
   }
 
   return cleaned;
@@ -850,6 +872,7 @@ async function saveChatTurnToSupabase({
   city,
   history,
   userMsg,
+  userImageUrls = [],
   botReply
 }) {
   if (!sessionId) return { logged: false, reason: 'No sessionId' };
@@ -881,9 +904,14 @@ async function saveChatTurnToSupabase({
           }))
       : [];
 
+  const userTurn = { role: 'user', text: userMsg, ts: nowIso };
+  if (Array.isArray(userImageUrls) && userImageUrls.length > 0) {
+    userTurn.images = userImageUrls.slice(0, 10);
+  }
+
   const updatedConv = [
     ...prevConv,
-    { role: 'user', text: userMsg, ts: nowIso },
+    userTurn,
     { role: 'model', text: botReply, ts: nowIso }
   ];
 
@@ -1238,9 +1266,20 @@ function buildGracefulOfflineReply(message) {
   return '';
 }
 
-async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearch = false, isLiveCall = false) {
+async function openGeminiSSEStream(
+  apiKey,
+  systemInstruction,
+  contents,
+  useSearch = false,
+  isLiveCall = false,
+  hasImage = false
+) {
   const cleanKey = String(apiKey || '').trim();
-  const models = await getCandidateModels(cleanKey);
+  const rawModels = await getCandidateModels(cleanKey);
+  const models = hasImage
+    ? rawModels.filter((m) => !m.toLowerCase().includes('gemma'))
+    : rawModels;
+  const candidatePool = models.length > 0 ? models : ['gemini-flash-latest', 'gemini-flash-lite-latest'];
   const errors = [];
   const failedThisTurn = new Set();
   const transient503Models = [];
@@ -1318,25 +1357,34 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
     }
   };
 
-  const wave1 = models.slice(0, 2);
+  const wave1 = candidatePool.slice(0, 2);
   if (wave1.length > 0) {
     try {
       const winner = await Promise.any(
-        wave1.map((m) => attemptSingleModel(m, useSearch && !m.includes('gemma'), useSearch ? 6500 : 4500))
+        wave1.map((m) =>
+          attemptSingleModel(
+            m,
+            useSearch && !hasImage && !m.includes('gemma'),
+            hasImage ? 12000 : useSearch ? 6500 : 4500
+          )
+        )
       );
       return { ok: true, response: winner.response, modelUsed: winner.modelUsed, failedThisTurn };
     } catch {
-      console.log('[Vikash AI Fallback] Wave-1 SSE failed -> falling back to Wave-2 (Gemma/Backup):', errors.join(' | '));
+      console.log('[Vikash AI Fallback] Wave-1 SSE failed -> falling back to Wave-2:', errors.join(' | '));
     }
   }
 
-  const wave2 = [...new Set(['gemma-3-27b-it', 'gemma-3-12b-it', ...models.slice(2)])].filter(
+  const wave2Base = hasImage
+    ? candidatePool.slice(2)
+    : ['gemma-3-27b-it', 'gemma-3-12b-it', ...candidatePool.slice(2)];
+  const wave2 = [...new Set(wave2Base)].filter(
     (m) => !wave1.includes(m) && !failedThisTurn.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
   );
   if (wave2.length > 0) {
     try {
       const winner2 = await Promise.any(
-        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, 5000))
+        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, hasImage ? 12000 : 5000))
       );
       console.log(`[Vikash AI Fallback] Wave-2 SSE succeeded with ${winner2.modelUsed}`);
       return { ok: true, response: winner2.response, modelUsed: winner2.modelUsed, failedThisTurn };
@@ -1348,15 +1396,26 @@ async function openGeminiSSEStream(apiKey, systemInstruction, contents, useSearc
   return { ok: false, errorText: errors.join(' | '), failedThisTurn, transient503Models };
 }
 
-async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipModels = new Set()) {
+async function callGeminiBufferedRescue(
+  apiKey,
+  systemInstruction,
+  contents,
+  skipModels = new Set(),
+  hasImage = false
+) {
   const cleanKey = String(apiKey || '').trim();
   const allModels = await getCandidateModels(cleanKey);
-  const prioritizedPool = [...new Set(['gemma-3-27b-it', 'gemma-3-12b-it', ...allModels])].filter(
+  const baseRescue = hasImage
+    ? allModels.filter((m) => !m.toLowerCase().includes('gemma'))
+    : ['gemma-3-27b-it', 'gemma-3-12b-it', ...allModels];
+  const prioritizedPool = [...new Set(baseRescue)].filter(
     (m) => !skipModels.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
   );
   const pool =
     prioritizedPool.length > 0
       ? prioritizedPool
+      : hasImage
+      ? ['gemini-flash-latest', 'gemini-flash-lite-latest']
       : ['gemma-3-27b-it', 'gemma-3-12b-it', 'gemini-flash-latest'];
   const errors = [];
 
@@ -1389,7 +1448,7 @@ async function callGeminiBufferedRescue(apiKey, systemInstruction, contents, ski
           },
           body: JSON.stringify(payload)
         },
-        7500
+        hasImage ? 12000 : 7500
       );
 
       if (res.ok) {
@@ -1494,13 +1553,40 @@ export default async (req) => {
     }
 
     const userMessage = String(body.message || '').trim();
-    if (!userMessage) {
+
+    // Support both new `images` array (up to 10) and legacy single `image` object
+    const rawImages = Array.isArray(body.images)
+      ? body.images
+      : body.image && typeof body.image === 'object'
+      ? [body.image]
+      : [];
+    const attachedImages = rawImages
+      .filter((img) => img && img.data && img.mimeType)
+      .slice(0, 10)
+      .map((img) => ({ mimeType: String(img.mimeType), data: String(img.data) }));
+
+    const hasImage = attachedImages.length > 0;
+    const archivedUserImageUrls = Array.isArray(body.userImageUrls)
+      ? body.userImageUrls.filter((u) => typeof u === 'string' && u.startsWith('http')).slice(0, 10)
+      : [];
+
+    if (!userMessage && !hasImage) {
       return jsonResponse(400, { success: false, isError: true, error: 'Empty message' });
     }
 
+    const effectiveUserText =
+      userMessage ||
+      (attachedImages.length > 1
+        ? `इन ${attachedImages.length} इमेजेज़ को ध्यान से देखकर विस्तार से समझाइए।`
+        : 'इस इमेज को ध्यान से देखकर विस्तार से समझाइए।');
+
+    const loggedUserText = hasImage
+      ? `[${attachedImages.length > 1 ? `${attachedImages.length} Images` : 'Image'}] ${effectiveUserText}`
+      : effectiveUserText;
+
     const chatMode = String(body.chatMode || 'default');
     const isLiveCall = Boolean(body.isLiveCall);
-    const intent = classifyUserIntent(userMessage, chatMode);
+    const intent = classifyUserIntent(effectiveUserText, chatMode);
 
     const [ghData, igData, fbData, liveSupabaseNotes] = await Promise.all([
       intent.needsGitHub ? fetchGitHubData() : Promise.resolve(cachedGithub),
@@ -1514,13 +1600,13 @@ export default async (req) => {
     }
 
     const socialLinks = getSocialLinks(ghData, igData, body.customKnowledge);
-    const detectedName = detectVisitorNameFromText(userMessage);
+    const detectedName = detectVisitorNameFromText(effectiveUserText);
     const effectiveVisitorName =
       detectedName || (body.visitorName && body.visitorName !== 'Visitor' ? body.visitorName : 'Visitor');
 
     const systemInstruction = buildModularSystemPrompt({
       intent,
-      userMessage,
+      userMessage: effectiveUserText,
       chatMode,
       isLiveCall,
       visitorName: effectiveVisitorName,
@@ -1537,12 +1623,13 @@ export default async (req) => {
     const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
     const contents = buildValidGeminiContents(
       Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
-      userMessage
+      effectiveUserText,
+      attachedImages
     );
 
     const actionButtons =
-      !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(userMessage, socialLinks) : [];
-    const recommendedProjects = !isLiveCall ? selectRelevantProjects(userMessage, ghData, intent) : [];
+      !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(effectiveUserText, socialLinks) : [];
+    const recommendedProjects = !isLiveCall ? selectRelevantProjects(effectiveUserText, ghData, intent) : [];
     const showLeadCard = !isLiveCall && intent.needsHiringLead;
 
     const quickFollowUps =
@@ -1554,8 +1641,9 @@ export default async (req) => {
       apiKey,
       systemInstruction,
       contents,
-      intent.needsGoogleSearch,
-      isLiveCall
+      intent.needsGoogleSearch && !hasImage,
+      isLiveCall,
+      hasImage
     );
 
     if (!sseResult.ok) {
@@ -1564,8 +1652,14 @@ export default async (req) => {
         await new Promise((r) => setTimeout(r, 750));
       }
 
-      const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, sseResult.failedThisTurn);
-      const gracefulText = !rescue.ok ? buildGracefulOfflineReply(userMessage) : '';
+      const rescue = await callGeminiBufferedRescue(
+        apiKey,
+        systemInstruction,
+        contents,
+        sseResult.failedThisTurn,
+        hasImage
+      );
+      const gracefulText = !rescue.ok ? buildGracefulOfflineReply(effectiveUserText) : '';
       const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
 
       if (finalRescueText) {
@@ -1578,7 +1672,8 @@ export default async (req) => {
           deviceInfo: body.clientDevice?.platform || '',
           city: body.clientDevice?.locationText || '',
           history: body.history,
-          userMsg: userMessage,
+          userMsg: loggedUserText,
+          userImageUrls: archivedUserImageUrls,
           botReply: finalRescueText
         });
         const richPreviews = !isLiveCall ? buildRichPreviewsForReply(finalRescueText, igData, fbData) : [];
@@ -1713,14 +1808,26 @@ export default async (req) => {
             if (sseResult.modelUsed) skipSet.add(sseResult.modelUsed);
             if (cachedWorkingModel === sseResult.modelUsed) cachedWorkingModel = null;
 
-            const rescue = await callGeminiBufferedRescue(apiKey, systemInstruction, contents, skipSet);
+            const rescue = await callGeminiBufferedRescue(
+              apiKey,
+              systemInstruction,
+              contents,
+              skipSet,
+              hasImage
+            );
             if (rescue.ok && rescue.text) {
               console.log(`[Vikash AI Fallback] Empty stream rescued by ${rescue.modelUsed}`);
               fullReply = rescue.text;
               sendEvent({ type: 'delta', text: fullReply });
             } else {
               console.log('[Vikash AI Fallback] Filtered rescue failed -> retrying with full model pool');
-              const rescueAny = await callGeminiBufferedRescue(apiKey, systemInstruction, contents);
+              const rescueAny = await callGeminiBufferedRescue(
+                apiKey,
+                systemInstruction,
+                contents,
+                new Set(),
+                hasImage
+              );
               if (rescueAny.ok && rescueAny.text) {
                 console.log(`[Vikash AI Fallback] Empty stream rescued by fallback pool (${rescueAny.modelUsed})`);
                 fullReply = rescueAny.text;
@@ -1763,7 +1870,8 @@ export default async (req) => {
             deviceInfo: body.clientDevice?.platform || '',
             city: body.clientDevice?.locationText || '',
             history: body.history,
-            userMsg: userMessage,
+            userMsg: loggedUserText,
+            userImageUrls: archivedUserImageUrls,
             botReply: fullReply
           });
 

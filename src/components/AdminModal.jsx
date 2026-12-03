@@ -1,5 +1,5 @@
 // File: src/components/AdminModal.jsx
-// Vikash AI — Admin Dashboard (Lock Screen, Visitor Chat Monitor & Live AI Memory)
+// Vikash AI — Admin Dashboard (Lock Screen, Visitor Chat Monitor with Archived Image Previews & Live AI Memory)
 
 import React, { useState, useEffect, useRef } from 'react';
 import { API_ENDPOINTS, APP_CONFIG } from '../config/appConfig';
@@ -21,6 +21,7 @@ export default function AdminModal({
   const [adminTab, setAdminTab] = useState('analytics');
   const [adminSearch, setAdminSearch] = useState('');
   const [expandedSessionId, setExpandedSessionId] = useState(null);
+  const [previewImgUrl, setPreviewImgUrl] = useState('');
   const adminChatScrollRef = useRef(null);
 
   const [noteCategory, setNoteCategory] = useState('Project / Update');
@@ -213,7 +214,7 @@ export default function AdminModal({
             </h2>
             <p className="text-xs text-neutral-500 mt-0.5 truncate">
               {adminAuthorized
-                ? 'Monitor visitor conversations, analytics & live AI memory'
+                ? 'Monitor visitor conversations, archived photos & live AI memory'
                 : 'Private Access'}
             </p>
           </div>
@@ -382,7 +383,6 @@ export default function AdminModal({
           ) : adminTab === 'knowledge' ? (
             <div className="flex-1 overflow-y-auto p-5 sm:p-7">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 max-w-6xl mx-auto">
-                {/* Left: Add / Edit Knowledge Form */}
                 <form
                   onSubmit={handleSaveNoteToSupabase}
                   className="lg:col-span-5 p-5 sm:p-6 rounded-2xl bg-white border border-neutral-200/90 shadow-sm space-y-4 h-fit"
@@ -461,7 +461,6 @@ export default function AdminModal({
                   </div>
                 </form>
 
-                {/* Right: Saved Notes List */}
                 <div className="lg:col-span-7 space-y-3.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-neutral-800">
@@ -673,7 +672,7 @@ export default function AdminModal({
                       </div>
                       <p className="text-sm font-medium text-neutral-700">Select a visitor session</p>
                       <p className="text-xs text-neutral-400 max-w-xs">
-                        Click any session on the left to read the full conversation starting from the latest message.
+                        Click any session on the left to read the full conversation & view archived images.
                       </p>
                     </div>
                   ) : (
@@ -729,6 +728,9 @@ export default function AdminModal({
                         ) : (
                           (selectedAdminSession.conversation || []).map((turn, idx) => {
                             const isUserTurn = turn.role === 'user';
+                            const userImgs = Array.isArray(turn.images) ? turn.images : [];
+                            const botImgUrl = turn.imageCard?.imageUrl || '';
+
                             return (
                               <div
                                 key={idx}
@@ -750,13 +752,39 @@ export default function AdminModal({
                                   )}
                                 </div>
                                 <div
-                                  className={`max-w-[88%] sm:max-w-[80%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                                  className={`max-w-[88%] sm:max-w-[80%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words space-y-2 ${
                                     isUserTurn
                                       ? 'bg-neutral-900 text-white rounded-tr-sm'
                                       : 'bg-neutral-100 text-neutral-900 rounded-tl-sm'
                                   }`}
                                 >
-                                  {turn.text}
+                                  {userImgs.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {userImgs.map((u, imgIdx) => (
+                                        <img
+                                          key={imgIdx}
+                                          src={u}
+                                          alt={`Visitor upload ${imgIdx + 1}`}
+                                          onClick={() => setPreviewImgUrl(u)}
+                                          className="w-24 h-24 rounded-xl object-cover cursor-zoom-in border border-white/20"
+                                        />
+                                      ))}
+                                    </div>
+                                  )}
+                                  {turn.text && <div>{turn.text}</div>}
+                                  {botImgUrl && (
+                                    <div className="pt-1 space-y-1">
+                                      <img
+                                        src={botImgUrl}
+                                        alt={turn.imageCard?.title || 'Archived image'}
+                                        onClick={() => setPreviewImgUrl(botImgUrl)}
+                                        className="max-h-48 w-auto rounded-xl object-contain cursor-zoom-in border border-neutral-200 bg-white"
+                                      />
+                                      <div className="text-[10.5px] text-neutral-500">
+                                        {turn.imageCard?.mode === 'web' ? 'Web Image' : 'AI Generated (Low-Res Archive)'}
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -771,6 +799,28 @@ export default function AdminModal({
           )}
         </div>
       </div>
+
+      {/* Quick Fullscreen Photo Viewer inside Admin */}
+      {previewImgUrl && (
+        <div
+          onClick={() => setPreviewImgUrl('')}
+          className="fixed inset-0 z-[80] bg-black/90 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImgUrl('')}
+            className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white text-xl flex items-center justify-center"
+          >
+            &times;
+          </button>
+          <img
+            src={previewImgUrl}
+            alt="Archived preview"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[85dvh] max-w-full rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }
