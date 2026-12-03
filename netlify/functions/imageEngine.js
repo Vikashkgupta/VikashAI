@@ -1,8 +1,8 @@
 // File: netlify/functions/imageEngine.js
 // Vikash AI — Dual Image Engine:
 // 1) Web Search (Wikimedia Commons / Wikipedia HD)
-// 2) AI Generation: Cloudflare Workers AI FLUX.1-schnell (Primary — 0 Watermark, ~150+ Free HD/day) + Pollinations Fallback
-// 3) Low-Res Supabase Archiver for Admin & Chat Recall
+// 2) AI Generation: Cloudflare Workers AI FLUX.1-schnell (0 Watermark, Sharp 8-Step HD) + Pollinations Fallback
+// 3) Culturally & Physically Accurate Prompt Refinement + Low-Res Supabase Archiver
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -162,7 +162,7 @@ async function logImageTurnToSupabase({
         title: imageCard?.title || '',
         sourceName: imageCard?.sourceName || '',
         sourceUrl: imageCard?.sourceUrl || '',
-        modelUsed: imageCard?.modelUsed || 'FLUX HD',
+        modelUsed: imageCard?.modelUsed || 'FLUX.1 HD',
         originalPrompt: imageCard?.originalPrompt || userPrompt,
         isArchived: true
       },
@@ -193,7 +193,7 @@ async function logImageTurnToSupabase({
   );
 }
 
-// Convert Hindi/Hinglish user request (plus recent chat context) into a clean English search query or sharp FLUX prompt
+// Convert Hindi/Hinglish user request into an ultra-accurate, visually concrete English prompt for FLUX
 async function refinePromptWithGemini(userPrompt, mode = 'generate', history = []) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const fallbackClean = String(userPrompt || '').trim();
@@ -212,9 +212,18 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate', history = [
   const instruction =
     mode === 'search'
       ? `Convert the user's Hindi/Hinglish/English image request (resolving pronouns like "इसे/यह" using RECENT CHAT CONTEXT if provided) into a concise 2 to 6 word English Wikipedia/Wikimedia image search query. Output ONLY the clean English search query, nothing else.`
-      : `Convert the user's Hindi/Hinglish/English request into a vivid, ultra-sharp, realistic, high-definition English prompt for FLUX AI image generation (max 42 words). Fix voice-to-text typos (e.g., "पंत" -> "pant / track pant"). If the user refers to something from RECENT CHAT CONTEXT, describe that exact subject clearly. Include crisp lighting and sharp focus details, no watermarks or text. Output ONLY the English prompt.`;
+      : `You are an expert visual prompt engineer for FLUX.1 image generation. Translate and expand the user's Hindi/Hinglish/English request into a highly specific, concrete, visually accurate English prompt (55 to 75 words).
+CRITICAL VISUAL ACCURACY RULES:
+1. Fix voice-to-text typos (e.g., "पंत" -> "track pant", "समुद्र के ऊपर उड़ता हुआ" -> "flying high in the sky far above the ocean").
+2. AUTHENTIC INDIAN ICONOGRAPHY: Never just write a deity's name — explicitly describe their true traditional appearance so the image model renders them accurately:
+   - Lord Hanuman (हनुमान जी): Divine Hindu Vanara (monkey-faced) deity with authentic noble simian facial features, clean-shaven face (NO human beard or mustache), radiant saffron-golden aura, ornate golden crown (mukut), sacred red tilak on forehead, traditional orange saffron dhoti, sacred thread (janeu), golden mace (gada) held firmly in hand, long curved tail, divine heroic muscular build.
+   - Lord Shiva (महादेव/शिव जी): Calm serene clean-shaven yogic face, crescent moon in matted hair (jata), blue throat, third eye tilak, Rudraksha beads, serpent around neck, holding golden trident (trishul).
+   - Lord Krishna / Ram / Ganesha / Durga: Explicitly describe their exact iconic attributes, attire, and serene traditional features.
+3. EXACT ACTION, POSE & CAMERA PERSPECTIVE: If the user asks for "flying / उड़ता हुआ" over ocean/mountains/city, explicitly specify an aerial wide-angle view with the figure soaring HIGH in the open sky among golden clouds, body horizontal or diagonally angled forward in true flight with one arm outstretched, feet completely off the water/ground, and the vast deep blue ocean waves visible far below. NEVER let a flying subject look like they are standing or running on water.
+4. Use Recent Chat Context if the user refers to a previous item ("इस पैंट को", "इसे").
+5. Keep lighting cinematic, anatomy accurate, sharp focus, zero text, zero watermarks. Output ONLY the final English prompt.`;
 
-  const models = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
+  const models = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
 
   for (const model of models) {
     try {
@@ -229,10 +238,10 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate', history = [
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: instruction }] },
             contents: [{ role: 'user', parts: [{ text: promptInput }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 120 }
+            generationConfig: { temperature: 0.35, maxOutputTokens: 200 }
           })
         },
-        3800
+        4500
       );
 
       if (res.ok) {
@@ -332,8 +341,8 @@ async function searchWebImage(rawQuery, history = []) {
   return { ok: false, mode: 'web', searchQuery, error: 'No matching web image found.' };
 }
 
-// 2A. Primary: Cloudflare Workers AI — FLUX.1-schnell (Zero Watermark, Sharp 1024x1024 HD, 10,000 Free Neurons/day)
-async function generateWithCloudflareFlux(refinedPrompt) {
+// 2A. Primary: Cloudflare Workers AI — FLUX.1-schnell (Zero Watermark, Sharp 8-Step Full HD)
+async function generateWithCloudflareFlux(refinedPrompt, originalPrompt) {
   const accountId = String(process.env.CF_ACCOUNT_ID || '').trim();
   const apiToken = String(process.env.CF_API_TOKEN || '').trim();
   if (!accountId || !apiToken) return null;
@@ -353,10 +362,10 @@ async function generateWithCloudflareFlux(refinedPrompt) {
         },
         body: JSON.stringify({
           prompt: refinedPrompt,
-          steps: 6
+          steps: 8
         })
       },
-      12000
+      14000
     );
 
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
@@ -371,7 +380,7 @@ async function generateWithCloudflareFlux(refinedPrompt) {
           imageUrl: base64Img.startsWith('data:image/')
             ? base64Img
             : `data:image/jpeg;base64,${base64Img}`,
-          title: refinedPrompt,
+          title: originalPrompt,
           promptUsed: refinedPrompt,
           modelUsed: 'FLUX.1 HD'
         };
@@ -384,7 +393,7 @@ async function generateWithCloudflareFlux(refinedPrompt) {
           ok: true,
           mode: 'ai',
           imageUrl: `data:${mime};base64,${arrayBufferToBase64(buf)}`,
-          title: refinedPrompt,
+          title: originalPrompt,
           promptUsed: refinedPrompt,
           modelUsed: 'FLUX.1 HD'
         };
@@ -404,11 +413,9 @@ async function generateWithCloudflareFlux(refinedPrompt) {
 async function generateAIImage(rawPrompt, history = []) {
   const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history);
 
-  // Try Cloudflare Workers AI (Zero Watermark, Sharp Full HD) first
-  const cfResult = await generateWithCloudflareFlux(refinedPrompt);
+  const cfResult = await generateWithCloudflareFlux(refinedPrompt, rawPrompt);
   if (cfResult?.ok) return cfResult;
 
-  // Fallback to Pollinations if CF_ACCOUNT_ID / CF_API_TOKEN are not configured
   const seed = Math.floor(Math.random() * 999999) + 1;
   const encodedPrompt = encodeURIComponent(refinedPrompt.slice(0, 380));
   const legacyPollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
@@ -435,7 +442,7 @@ async function generateAIImage(rawPrompt, history = []) {
           ok: true,
           mode: 'ai',
           imageUrl: `data:${mime};base64,${arrayBufferToBase64(buf)}`,
-          title: refinedPrompt,
+          title: rawPrompt,
           promptUsed: refinedPrompt,
           modelUsed: 'FLUX (Backup)'
         };
@@ -447,7 +454,7 @@ async function generateAIImage(rawPrompt, history = []) {
     ok: true,
     mode: 'ai',
     imageUrl: legacyPollinationsUrl,
-    title: refinedPrompt,
+    title: rawPrompt,
     promptUsed: refinedPrompt,
     modelUsed: 'FLUX (Backup)'
   };
@@ -469,7 +476,6 @@ export default async (req) => {
     return jsonResponse(400, { ok: false, error: 'Invalid JSON body' });
   }
 
-  // Action 1: Archive low-res thumbnail(s) to Supabase Storage (+ optional chat turn logging)
   if (body.action === 'archive_thumb') {
     const uploadedUrl = body.thumbBase64
       ? (await uploadThumbnailToSupabase(body.thumbBase64, body.mimeType || 'image/jpeg', body.folder || 'generated')).url
@@ -493,7 +499,6 @@ export default async (req) => {
     return jsonResponse(200, { ok: Boolean(uploadedUrl), url: uploadedUrl });
   }
 
-  // Action 2: Batch archive user-uploaded low-res thumbnails (up to 10)
   if (body.action === 'archive_user_thumbs') {
     const thumbs = Array.isArray(body.thumbs) ? body.thumbs.slice(0, 10) : [];
     const results = await Promise.all(
@@ -503,7 +508,6 @@ export default async (req) => {
     return jsonResponse(200, { ok: true, urls });
   }
 
-  // Action 3: Dual Image Engine
   const prompt = String(body.prompt || '').trim();
   const mode = body.mode === 'search' ? 'search' : 'generate';
   const history = Array.isArray(body.history) ? body.history : [];

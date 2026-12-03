@@ -1,14 +1,10 @@
 // File: src/components/ImageWidgets.jsx
-// Vikash AI — Image Intent & Recall Detector, Multi-Image Compressor, Low-Res Archiver, Mini-Game Loader, HD Image Card & Lightbox
+// Vikash AI — Image Intent & Recall Detector, Multi-Image Compressor, Low-Res Archiver, Mini-Game Loader, Clean HD Image Card & Lightbox
 
 import React, { useState, useEffect, useRef } from 'react';
 
 export const MAX_ATTACH_IMAGES = 10;
 
-/**
- * Detect whether the user is asking to recall / re-download a previously generated image
- * (e.g., "पिछली बार जो इमेज जनरेट की थी वो दोबारा दिखाओ", "last generated image download karni hai")
- */
 export function detectRecallImageIntent(text) {
   const m = String(text || '').trim().toLowerCase();
   if (!m || m.length > 220) return false;
@@ -20,12 +16,6 @@ export function detectRecallImageIntent(text) {
   return mentionsImage && mentionsPrevious;
 }
 
-/**
- * Detect whether a text prompt is asking for:
- * - 'generate': Create / draw / design a brand-new AI image (hits Hugging Face FLUX HD)
- * - 'search': Show / find an existing real-world image, map, or diagram from the web (fast Wikimedia/Wikipedia)
- * - null: Normal text chat
- */
 export function detectImageIntent(text) {
   const raw = String(text || '').trim();
   const m = raw.toLowerCase();
@@ -33,7 +23,6 @@ export function detectImageIntent(text) {
 
   if (detectRecallImageIntent(m)) return null;
 
-  // Never hijack Vikash's personal Instagram / Facebook / GitHub / LinkedIn photo queries
   if (
     /instagram|insta|इंस्टा|facebook|fb|फेसबुक|linkedin|लिंक्डइन|github|vikash|विकास|tumhari|tumhara|aapki|apni|meri photo|profile photo|dp\b/i.test(
       m
@@ -43,7 +32,6 @@ export function detectImageIntent(text) {
     return null;
   }
 
-  // Never hijack coding / CSS / HTML questions that just mention "image tag" or "background image"
   if (
     /\b(html|css|react|javascript|python|code|error|bug|tag|img src|component|api)\b/i.test(m) &&
     !/generate|जनरेट|draw|wallpaper|logo|बनाओ|बना दो/i.test(m)
@@ -56,7 +44,6 @@ export function detectImageIntent(text) {
       m
     );
 
-  // 1. Explicit AI Generation Verbs
   const hasGenerateVerb =
     /(?:generate|create|make|draw|design|paint|render|imagine|बनाओ|बना दो|बना के दो|बनाकर दो|बनाइए|जनरेट|बना दे|ड्रॉ|डिज़ाइन)/i.test(
       m
@@ -70,7 +57,6 @@ export function detectImageIntent(text) {
     return 'generate';
   }
 
-  // 2. Web Image Fetch Verbs (show/find/give an existing photo, map, or diagram)
   const hasShowVerb =
     /(?:show|dikhao|dikha do|dikha|bhejo|bhej do|la do|lao|find|search|give me|दिखाओ|दिखा दो|दिखाइए|भेजो|भेज दो|लाओ|ला दो|चाहिए|दो)/i.test(
       m
@@ -85,10 +71,6 @@ export function detectImageIntent(text) {
   return null;
 }
 
-/**
- * Compress an uploaded/dropped/pasted image for Gemini Vision + also produce a tiny (~35KB) archive thumbnail for Supabase Storage.
- * Even 10 images combined stay ~2–2.5 MB (safely below Netlify's 6 MB limit).
- */
 export function compressImageFile(file, batchCount = 1) {
   const maxDimension = batchCount >= 5 ? 960 : batchCount >= 3 ? 1120 : 1280;
   const visionQuality = batchCount >= 5 ? 0.68 : 0.78;
@@ -106,7 +88,6 @@ export function compressImageFile(file, batchCount = 1) {
       img.onerror = () => reject(new Error('Invalid image format.'));
       img.onload = () => {
         try {
-          // 1. Readable Vision Image (for Gemini Vision)
           let { width, height } = img;
           if (width > maxDimension || height > maxDimension) {
             if (width >= height) {
@@ -129,7 +110,6 @@ export function compressImageFile(file, batchCount = 1) {
           const dataUrl = canvas.toDataURL('image/jpeg', visionQuality);
           const base64 = dataUrl.split(',')[1] || '';
 
-          // 2. Low-Res Archive Thumbnail (~30-50KB, 480px) for Supabase Storage (Admin & History)
           const thumbMax = 480;
           let tw = img.width;
           let th = img.height;
@@ -170,9 +150,6 @@ export function compressImageFile(file, batchCount = 1) {
   });
 }
 
-/**
- * Create a lightweight ~35KB low-res thumbnail from an AI-generated HD data URL for Supabase Storage archiving.
- */
 export function createLowResArchiveThumbFromDataUrl(dataUrl, maxDim = 480, quality = 0.52) {
   return new Promise((resolve) => {
     if (!dataUrl || !dataUrl.startsWith('data:image/')) {
@@ -210,9 +187,6 @@ export function createLowResArchiveThumbFromDataUrl(dataUrl, maxDim = 480, quali
   });
 }
 
-/**
- * Trigger a crisp full-quality HD download for both base64 data URLs and remote URLs
- */
 export async function downloadImageAsset(imageUrl, filename = 'vikash-ai-hd-image.png') {
   if (!imageUrl) return;
   try {
@@ -244,10 +218,6 @@ export async function downloadImageAsset(imageUrl, filename = 'vikash-ai-hd-imag
   }
 }
 
-/**
- * Lightweight Interactive Mini-Game Card shown while AI image is generating
- * (Falling bouncing ball + draggable bottom slider paddle — mouse & touch friendly)
- */
 export function PaddleBounceLoader({ mode = 'generate' }) {
   const canvasRef = useRef(null);
   const [score, setScore] = useState(0);
@@ -422,9 +392,6 @@ export function PaddleBounceLoader({ mode = 'generate' }) {
   );
 }
 
-/**
- * Rendered Image Card inside Bot Message (Supports Full HD AI, Web Fetch & Low-Res Archived Recall)
- */
 export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, disabled }) {
   const [imgError, setImgError] = useState(false);
 
@@ -456,49 +423,54 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
 
   const isWeb = imageCard.mode === 'web';
   const isArchivedAI = !isWeb && Boolean(imageCard.isArchived);
-  const safeFilename = `${(imageCard.title || 'vikash-ai-hd')
+  const displayCaption = isWeb
+    ? imageCard.title
+    : imageCard.originalPrompt || imageCard.title || 'Generated HD Image';
+
+  const safeFilename = `${(imageCard.originalPrompt || imageCard.title || 'vikash-ai-hd')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 40)}.png`;
+    .replace(/^-|-$/g, '')
+    .slice(0, 36) || 'vikash-ai-hd'}.png`;
 
   return (
-    <div className="max-w-sm rounded-2xl border border-neutral-200/90 bg-white shadow-sm overflow-hidden">
-      {/* Clickable Image Preview */}
+    <div className="max-w-[340px] sm:max-w-sm rounded-2xl border border-neutral-200/80 bg-white shadow-sm overflow-hidden">
+      {/* Image Surface */}
       <div
         onClick={() =>
           onOpenLightbox?.({
             url: imageCard.imageUrl,
-            title: imageCard.title || (isWeb ? 'Web Image' : 'AI HD Image'),
+            title: displayCaption,
             filename: safeFilename,
             isArchivedAI,
             originalPrompt: imageCard.originalPrompt || ''
           })
         }
-        className="relative group cursor-zoom-in bg-neutral-100 overflow-hidden"
+        className="relative group cursor-zoom-in bg-neutral-950/5 overflow-hidden"
       >
         <img
           src={imageCard.imageUrl}
-          alt={imageCard.title || 'Vikash AI Image'}
+          alt={displayCaption}
           onError={() => setImgError(true)}
-          className="w-full max-h-80 object-contain bg-neutral-100 transition-transform duration-300 group-hover:scale-[1.015]"
+          className="w-full max-h-[360px] object-cover transition-transform duration-300 group-hover:scale-[1.015]"
         />
-        <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/65 backdrop-blur-sm text-white text-[10px] font-medium">
+        <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[10px] font-medium tracking-wide">
           {isWeb
-            ? `Web HD • ${imageCard.sourceName || 'Internet'}`
+            ? `Web • ${imageCard.sourceName || 'Internet'}`
             : isArchivedAI
-            ? 'Saved Preview (Low-Res)'
-            : `AI HD • ${imageCard.modelUsed || 'FLUX'}`}
+            ? 'Low-Res Preview'
+            : 'HD'}
         </span>
-        <span className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-black/60 text-white text-[10px] font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+        <span className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-lg bg-black/55 backdrop-blur-md text-white text-[10px] font-medium opacity-0 group-hover:opacity-100 transition-opacity">
           Full View ⤢
         </span>
       </div>
 
-      {/* Footer Actions & Attribution */}
+      {/* Footer Actions */}
       <div className="p-3 space-y-2.5">
-        {imageCard.title && (
+        {isWeb && displayCaption && (
           <div className="text-xs font-semibold text-neutral-900 line-clamp-2 leading-snug">
-            {imageCard.title}
+            {displayCaption}
           </div>
         )}
 
@@ -517,23 +489,23 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
             ) : (
               <span className="font-medium">{imageCard.sourceName || 'Internet'}</span>
             )}{' '}
-            से लाकर दिखाई है। अगर आप चाहते हैं कि मैं इसे AI से खुद बनाकर दूँ, तो नीचे क्लिक करें या बताएं!
+            से लाकर दिखाई है। अगर आप इसे AI से बनवाना चाहते हैं, तो नीचे क्लिक करें।
           </p>
         )}
 
         {isArchivedAI && (
           <p className="text-[11.5px] text-amber-800 bg-amber-50 border border-amber-200/70 rounded-xl px-2.5 py-2 leading-relaxed">
-            मेरे पास इस पुरानी इमेज का अभी लो-क्वालिटी प्रीव्यू ही सेव है। क्या यही वाली इमेज चाहिए? कन्फ़र्म करें तो मैं इसे अभी <strong>Full HD</strong> में रीजेनरेट कर दूँ!
+            यह सेव किया गया लो-क्वालिटी प्रीव्यू है। क्या यही वाली इमेज चाहिए? कन्फ़र्म करें तो मैं इसे अभी <strong>Full HD</strong> में रीजेनरेट कर दूँ!
           </p>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() =>
               onOpenLightbox?.({
                 url: imageCard.imageUrl,
-                title: imageCard.title || 'Image Preview',
+                title: displayCaption,
                 filename: safeFilename,
                 isArchivedAI,
                 originalPrompt: imageCard.originalPrompt || ''
@@ -556,7 +528,7 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
             <button
               type="button"
               onClick={() => downloadImageAsset(imageCard.imageUrl, safeFilename)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium transition-colors"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path
@@ -598,9 +570,6 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
   );
 }
 
-/**
- * Clean Full-Screen Image Lightbox Viewer (HD Download directly from Full View)
- */
 export function ImageLightbox({ image, onClose, onRegenerateHD }) {
   useEffect(() => {
     if (!image) return;
@@ -616,7 +585,7 @@ export function ImageLightbox({ image, onClose, onRegenerateHD }) {
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-black/92 backdrop-blur-sm flex flex-col items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}

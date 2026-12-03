@@ -1,7 +1,7 @@
 // File: src/App.jsx
-// Vikash AI — Complete Main Frontend Application
-// Includes: SSE Streaming Chat, Multi-Voice TTS, Hands-Free Live Call, Prompt Copy/Edit Menu,
-// Multi-Image Upload (up to 10), Drag & Drop, Context-Aware Dual Image Engine + Mini-Game Loader, Recall & Admin Dashboard
+// Vikash AI — Refined Modern AI UI
+// Header: Clean Icon-Only Sound Selector + New Chat | Bottom Bar: Upload/Camera/Paste + Input + Mic + Dynamic Live Call / Send Button
+// Global Clipboard Image Paste + Drag & Drop + Clear 10-Image Limit Alerts
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -74,8 +74,9 @@ export default function App() {
   const [isLiveMuted, setIsLiveMuted] = useState(false);
   const [liveInterimText, setLiveInterimText] = useState('');
 
-  // Refs for stable async callbacks & cleanup
+  // Refs
   const messagesRef = useRef(messages);
+  const pendingImagesRef = useRef(pendingImages);
   const selectedVoiceRef = useRef(selectedVoice);
   const chatScrollRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -117,16 +118,20 @@ export default function App() {
   }, [messages]);
 
   useEffect(() => {
+    pendingImagesRef.current = pendingImages;
+  }, [pendingImages]);
+
+  useEffect(() => {
     selectedVoiceRef.current = selectedVoice;
     try {
       localStorage.setItem('vikash_ai_voice', selectedVoice);
     } catch {}
   }, [selectedVoice]);
 
-  const showToast = (msg) => {
+  const showToast = (msg, durationMs = 2800) => {
     setToastMsg(String(msg || ''));
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToastMsg(''), 2400);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), durationMs);
   };
 
   const scrollToBottom = (smooth = true) => {
@@ -318,7 +323,74 @@ export default function App() {
     };
   }, [promptMenu]);
 
-  // Global Drag & Drop listeners for dropping up to 10 images anywhere on the chat window
+  // Multi-Image Picker / Drop / Paste Handler (up to 10 images with clear limit alerts)
+  const handleImageFilesPicked = async (fileList) => {
+    setShowAttachMenu(false);
+    const files = Array.from(fileList || []).filter((f) => f && f.type?.startsWith('image/'));
+    if (files.length === 0) {
+      showToast('कृपया सही इमेज फ़ाइल चुनें');
+      return;
+    }
+
+    const currentCount = pendingImagesRef.current.length;
+    const slotsLeft = MAX_ATTACH_IMAGES - currentCount;
+    if (slotsLeft <= 0) {
+      showToast(`लिमिट पूरी हो गई — एक बार में अधिकतम ${MAX_ATTACH_IMAGES} इमेज ही अपलोड कर सकते हैं`, 3400);
+      return;
+    }
+
+    const accepted = files.slice(0, slotsLeft);
+    const exceeded = files.length > slotsLeft;
+    const projectedTotal = currentCount + accepted.length;
+
+    try {
+      const compressedList = await Promise.all(
+        accepted.map((f) => compressImageFile(f, projectedTotal))
+      );
+      setPendingImages((prev) => [...prev, ...compressedList].slice(0, MAX_ATTACH_IMAGES));
+      if (exceeded) {
+        showToast(
+          `अधिकतम ${MAX_ATTACH_IMAGES} इमेज की लिमिट है — ${accepted.length} फोटो जोड़ी गईं, बाकी ${
+            files.length - accepted.length
+          } हटा दी गईं`,
+          3800
+        );
+      } else {
+        showToast(
+          compressedList.length > 1
+            ? `${compressedList.length} images attached`
+            : 'Image attached'
+        );
+      }
+      setTimeout(() => inputTextareaRef.current?.focus(), 40);
+    } catch {
+      showToast('कुछ इमेज लोड नहीं हो सकीं');
+    }
+  };
+
+  // Extract pasted images from both clipboardData.files and clipboardData.items
+  const extractImagesFromClipboardEvent = (e) => {
+    const dt = e.clipboardData;
+    if (!dt) return [];
+    const collected = [];
+
+    if (dt.files && dt.files.length > 0) {
+      for (const f of Array.from(dt.files)) {
+        if (f && f.type?.startsWith('image/')) collected.push(f);
+      }
+    }
+    if (collected.length === 0 && dt.items && dt.items.length > 0) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file' && item.type?.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) collected.push(f);
+        }
+      }
+    }
+    return collected;
+  };
+
+  // Global Paste + Drag & Drop listeners so Ctrl+V works anywhere in the chat window
   useEffect(() => {
     const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
 
@@ -349,17 +421,58 @@ export default function App() {
       if (files.length > 0) handleImageFilesPicked(files);
     };
 
+    const onWindowPaste = (e) => {
+      if (showAdminModal) return;
+      const imgs = extractImagesFromClipboardEvent(e);
+      if (imgs.length > 0) {
+        e.preventDefault();
+        handleImageFilesPicked(imgs);
+      }
+    };
+
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
     window.addEventListener('drop', onDrop);
+    window.addEventListener('paste', onWindowPaste);
     return () => {
       window.removeEventListener('dragenter', onDragEnter);
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
+      window.removeEventListener('paste', onWindowPaste);
     };
-  }, [pendingImages.length]);
+  }, [showAdminModal]);
+
+  // One-tap Paste Image button inside the attach popover (works on mobile & desktop browsers that support clipboard.read)
+  const handlePasteFromClipboardButton = async () => {
+    setShowAttachMenu(false);
+    try {
+      if (!navigator.clipboard?.read) {
+        showToast('इमेज पेस्ट करने के लिए इनपुट बॉक्स में Ctrl+V या Paste दबाएँ');
+        inputTextareaRef.current?.focus();
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      const imageFiles = [];
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.split('/')[1] || 'png';
+          imageFiles.push(new File([blob], `pasted-${Date.now()}.${ext}`, { type: imgType }));
+        }
+      }
+      if (imageFiles.length > 0) {
+        await handleImageFilesPicked(imageFiles);
+      } else {
+        showToast('क्लिपबोर्ड में कोई इमेज नहीं मिली');
+      }
+    } catch {
+      showToast('क्लिपबोर्ड अनुमति नहीं मिली — सीधे Ctrl+V करके पेस्ट करें');
+      inputTextareaRef.current?.focus();
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -476,54 +589,6 @@ export default function App() {
         el.setSelectionRange(el.value.length, el.value.length);
       }
     }, 30);
-  };
-
-  // Multi-Image Picker / Drop / Paste Handler (up to 10 images)
-  const handleImageFilesPicked = async (fileList) => {
-    setShowAttachMenu(false);
-    const files = Array.from(fileList || []).filter((f) => f && f.type?.startsWith('image/'));
-    if (files.length === 0) {
-      showToast('Invalid image file');
-      return;
-    }
-
-    const slotsLeft = MAX_ATTACH_IMAGES - pendingImages.length;
-    if (slotsLeft <= 0) {
-      showToast(`एक बार में अधिकतम ${MAX_ATTACH_IMAGES} इमेज ही भेज सकते हैं`);
-      return;
-    }
-
-    const accepted = files.slice(0, slotsLeft);
-    if (files.length > slotsLeft) {
-      showToast(`सिर्फ़ ${MAX_ATTACH_IMAGES} इमेज तक चुनी गईं`);
-    }
-
-    const projectedTotal = pendingImages.length + accepted.length;
-    try {
-      const compressedList = await Promise.all(
-        accepted.map((f) => compressImageFile(f, projectedTotal))
-      );
-      setPendingImages((prev) => [...prev, ...compressedList].slice(0, MAX_ATTACH_IMAGES));
-      showToast(
-        compressedList.length > 1 ? `${compressedList.length} images attached` : 'Image attached'
-      );
-      setTimeout(() => inputTextareaRef.current?.focus(), 40);
-    } catch {
-      showToast('कुछ इमेज लोड नहीं हो सकीं');
-    }
-  };
-
-  const handleInputPaste = (e) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imageFiles = items
-      .filter((item) => item.type && item.type.startsWith('image/'))
-      .map((item) => item.getAsFile())
-      .filter(Boolean);
-
-    if (imageFiles.length > 0) {
-      e.preventDefault();
-      handleImageFilesPicked(imageFiles);
-    }
   };
 
   // Browser Web Speech Fallback
@@ -992,13 +1057,13 @@ export default function App() {
           title: data.title || trimmed.slice(0, 70),
           sourceName: data.sourceName || '',
           sourceUrl: data.sourceUrl || '',
-          modelUsed: data.modelUsed || 'FLUX',
+          modelUsed: data.modelUsed || 'FLUX.1 HD',
           originalPrompt: trimmed,
           isArchived: false
         };
 
         const botReplyText =
-          data.mode === 'ai' ? 'यह रही आपकी Full HD में जनरेट की गई इमेज:' : '';
+          data.mode === 'ai' ? 'यह रही आपकी HD इमेज:' : '';
 
         setMessages((prev) =>
           prev.map((m) =>
@@ -1013,7 +1078,6 @@ export default function App() {
           )
         );
 
-        // Background non-blocking archive of a tiny low-res thumbnail (~35KB) to Supabase Storage
         (async () => {
           try {
             const clientDevice = await getDeviceContext(cachedGeoStr);
@@ -1387,7 +1451,8 @@ export default function App() {
     }
   };
 
-  const canSend = (input.trim().length > 0 || pendingImages.length > 0) && !isBusy;
+  const hasDraft = input.trim().length > 0 || pendingImages.length > 0;
+  const canSend = hasDraft && !isBusy;
   const activeVoiceObj =
     VOICE_OPTIONS.find((v) => v.id === selectedVoice) || VOICE_OPTIONS[0];
 
@@ -1409,7 +1474,7 @@ export default function App() {
             </div>
             <div className="text-sm font-semibold text-neutral-900">यहाँ इमेज ड्रॉप करें</div>
             <div className="text-xs text-neutral-500">
-              एक बार में अधिकतम {MAX_ATTACH_IMAGES} फोटो अटैच कर सकते हैं
+              अधिकतम {MAX_ATTACH_IMAGES} फोटो एक साथ अपलोड कर सकते हैं
             </div>
           </div>
         </div>
@@ -1417,19 +1482,19 @@ export default function App() {
 
       {/* Floating Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-neutral-900 text-white text-xs font-medium shadow-lg pointer-events-none">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] max-w-[90vw] px-4 py-2 rounded-full bg-neutral-900/95 backdrop-blur-md text-white text-xs font-medium shadow-lg text-center pointer-events-none">
           {toastMsg}
         </div>
       )}
 
-      {/* Top Header */}
-      <header className="flex-none h-14 px-3 sm:px-5 border-b border-neutral-100 bg-white/95 backdrop-blur-md flex items-center justify-between gap-2 z-30">
+      {/* Clean Minimal Top Header */}
+      <header className="flex-none h-14 px-3.5 sm:px-5 border-b border-neutral-100 bg-white/95 backdrop-blur-md flex items-center justify-between gap-2 z-30">
         <button
           type="button"
           onClick={handleSecretLogoTap}
           className="flex items-center gap-2.5 min-w-0 text-left focus:outline-none select-none"
         >
-          <div className="w-8 h-8 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200">
+          <div className="w-8 h-8 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200/80 shadow-2xs">
             {!avatarError ? (
               <img
                 src={APP_CONFIG.AVATAR_URL}
@@ -1442,7 +1507,7 @@ export default function App() {
             )}
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-neutral-900 tracking-tight leading-none truncate">
+            <div className="text-[14.5px] font-semibold text-neutral-900 tracking-tight leading-none truncate">
               Vikash AI
             </div>
             <div className="text-[10.5px] text-neutral-400 mt-0.5 truncate">
@@ -1451,31 +1516,35 @@ export default function App() {
           </div>
         </button>
 
+        {/* Right Header Controls: Icon-Only Sound Selector + New Chat */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          {/* Voice Selector Dropdown */}
           <div ref={voiceMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setShowVoiceMenu((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium transition-colors"
-              title="Change AI Voice"
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                showVoiceMenu
+                  ? 'bg-neutral-900 text-white'
+                  : 'bg-neutral-100 hover:bg-neutral-200/80 text-neutral-700'
+              }`}
+              title={`Voice: ${activeVoiceObj.label}`}
+              aria-label="Select AI Voice"
             >
-              <svg className="w-3.5 h-3.5 text-neutral-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeWidth="2"
+                  strokeWidth="1.9"
                   d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"
                 />
-              </svg>
-              <span className="max-w-[78px] truncate">{activeVoiceObj.label}</span>
-              <svg className="w-3 h-3 text-neutral-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M19 9l-7 7-7-7" />
               </svg>
             </button>
 
             {showVoiceMenu && (
-              <div className="absolute right-0 mt-2 w-52 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5 z-50">
+              <div className="absolute right-0 mt-2 w-56 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5 z-50">
+                <div className="px-3.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-neutral-400">
+                  AI Voice
+                </div>
                 {VOICE_OPTIONS.map((v) => {
                   const isActive = v.id === selectedVoice;
                   return (
@@ -1488,7 +1557,7 @@ export default function App() {
                         showToast(`Voice: ${v.label}`);
                       }}
                       className={`w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 transition-colors ${
-                        isActive ? 'bg-neutral-100' : 'hover:bg-neutral-50'
+                        isActive ? 'bg-neutral-100/90' : 'hover:bg-neutral-50'
                       }`}
                     >
                       <div className="min-w-0">
@@ -1496,7 +1565,9 @@ export default function App() {
                         <div className="text-[10.5px] text-neutral-400 truncate">{v.subtitle}</div>
                       </div>
                       {isActive && (
-                        <span className="w-2 h-2 rounded-full bg-neutral-900 flex-shrink-0" />
+                        <svg className="w-4 h-4 text-neutral-900 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.3" d="M5 13l4 4L19 7" />
+                        </svg>
                       )}
                     </button>
                   );
@@ -1505,37 +1576,14 @@ export default function App() {
             )}
           </div>
 
-          {/* Live Voice Call Toggle */}
-          <button
-            type="button"
-            onClick={() => (isLiveCallActive ? stopLiveCall() : startLiveCall())}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors ${
-              isLiveCallActive
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800'
-            }`}
-            title={isLiveCallActive ? 'End Live Call' : 'Start Live Voice Call'}
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"
-              />
-            </svg>
-            <span className="hidden sm:inline">{isLiveCallActive ? 'Live' : 'Call'}</span>
-          </button>
-
-          {/* New Chat Button */}
           <button
             type="button"
             onClick={handleNewChat}
-            className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-700 flex items-center justify-center transition-colors"
+            className="w-9 h-9 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-700 flex items-center justify-center transition-colors"
             title="New Chat"
             aria-label="New Chat"
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -1551,7 +1599,7 @@ export default function App() {
       <main
         ref={chatScrollRef}
         onScroll={handleChatScroll}
-        className="flex-1 overflow-y-auto px-3 sm:px-5 py-4"
+        className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4"
       >
         <div className="max-w-3xl mx-auto space-y-5 pb-4">
           {messages.map((msg) => {
@@ -1566,7 +1614,7 @@ export default function App() {
                     onTouchEnd={handleUserMsgTouchEnd}
                     onTouchCancel={handleUserMsgTouchEnd}
                     onContextMenu={(e) => handleUserMsgContextMenu(e, msg)}
-                    className={`max-w-[85%] sm:max-w-[75%] bg-neutral-100 rounded-[22px] px-4 py-3 text-[14.5px] leading-relaxed text-neutral-900 select-none sm:select-text transition-all space-y-2 ${
+                    className={`max-w-[85%] sm:max-w-[75%] bg-neutral-100 rounded-[22px] px-4 py-2.5 text-[14.5px] leading-relaxed text-neutral-900 select-none sm:select-text transition-all space-y-2 ${
                       promptMenu?.msgId === msg.id
                         ? 'ring-2 ring-neutral-900/15 bg-neutral-200/75 scale-[0.985]'
                         : ''
@@ -1609,7 +1657,7 @@ export default function App() {
 
             return (
               <div key={msg.id} className="flex items-start gap-2.5 sm:gap-3">
-                <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200">
+                <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80">
                   {!avatarError ? (
                     <img
                       src={APP_CONFIG.AVATAR_URL}
@@ -1625,7 +1673,6 @@ export default function App() {
                 <div className="min-w-0 flex-1 space-y-2.5 text-[14.5px] text-neutral-900">
                   {msg.text && <FormattedMessage text={msg.text} />}
 
-                  {/* Dual Image Engine Card (Mini-Game Loader / Web HD / AI HD / Recall Preview) */}
                   {msg.imageCard && (
                     <ChatImageCard
                       imageCard={msg.imageCard}
@@ -1637,7 +1684,6 @@ export default function App() {
                     />
                   )}
 
-                  {/* Recommended GitHub Projects */}
                   {Array.isArray(msg.recommendedProjects) && msg.recommendedProjects.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                       {msg.recommendedProjects.map((proj) => (
@@ -1687,7 +1733,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Context Action Chips */}
                   {Array.isArray(msg.actionButtons) && msg.actionButtons.length > 0 && (
                     <div className="flex flex-wrap gap-2 pt-0.5">
                       {msg.actionButtons.map((btn, idx) => (
@@ -1706,7 +1751,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Smart Link Preview Cards */}
                   {!msg.isStreaming && msg.text && (
                     <LinkPreviewList
                       text={msg.text}
@@ -1716,7 +1760,6 @@ export default function App() {
                     />
                   )}
 
-                  {/* Hiring / Collaboration Lead Card */}
                   {msg.showLeadCard && !msg.isStreaming && (
                     <ConnectLeadCard
                       whatsappNumber={msg.whatsappNumber}
@@ -1725,7 +1768,6 @@ export default function App() {
                     />
                   )}
 
-                  {/* Retry Button on Error */}
                   {msg.isError && msg.retryPrompt && (
                     <button
                       type="button"
@@ -1736,8 +1778,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {/* Message Action Controls (Speak / Copy) */}
-                  {!msg.isStreaming && !msg.isError && msg.text && (
+                  {!msg.isStreaming && !msg.isError && msg.text && !msg.imageCard && (
                     <div className="flex items-center gap-1 pt-0.5 text-neutral-400">
                       <button
                         type="button"
@@ -1796,7 +1837,6 @@ export default function App() {
             );
           })}
 
-          {/* Initial Quick Suggestion Chips */}
           {messages.length <= 1 && !isBusy && (
             <div className="flex flex-wrap gap-2 pl-9 sm:pl-10 pt-1">
               {quickFollowUps.map((chip) => (
@@ -1812,10 +1852,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Thinking Indicator */}
           {isLoading && (
             <div className="flex items-center gap-3">
-              <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200">
+              <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200/80">
                 {!avatarError ? (
                   <img
                     src={APP_CONFIG.AVATAR_URL}
@@ -1852,8 +1891,8 @@ export default function App() {
         </button>
       )}
 
-      {/* Bottom Input Dock / Live Call Orb */}
-      <footer className="flex-none border-t border-neutral-100 bg-white px-3 sm:px-5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      {/* Modern Elevated Bottom Input Dock / Live Call Orb */}
+      <footer className="flex-none bg-white px-3 sm:px-5 pt-2 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
         <div className="max-w-3xl mx-auto space-y-2">
           <LiveCallOverlay
             isActive={isLiveCallActive}
@@ -1865,7 +1904,6 @@ export default function App() {
             onEndCall={stopLiveCall}
           />
 
-          {/* Hidden Gallery (Multi-Select up to 10) & Camera File Inputs */}
           <input
             ref={galleryInputRef}
             type="file"
@@ -1891,13 +1929,13 @@ export default function App() {
             }}
           />
 
-          {/* Attached Multi-Image Preview Strip (up to 10) */}
-          {pendingImages.length > 0 && (
-            <div className="flex items-center gap-2 px-1 overflow-x-auto pb-1">
+          {/* Attached Multi-Image Preview Strip */}
+          {pendingImages.length > 0 && !isLiveCallActive && (
+            <div className="flex items-center gap-2 px-1 overflow-x-auto pb-0.5">
               {pendingImages.map((img) => (
                 <div
                   key={img.id}
-                  className="relative flex-shrink-0 w-14 h-14 rounded-2xl bg-neutral-100 border border-neutral-200/90 overflow-hidden"
+                  className="relative flex-shrink-0 w-14 h-14 rounded-2xl bg-neutral-100 border border-neutral-200/90 overflow-hidden shadow-2xs"
                 >
                   <img
                     src={img.previewUrl}
@@ -1916,7 +1954,13 @@ export default function App() {
                   </button>
                 </div>
               ))}
-              <span className="text-[11px] font-medium text-neutral-400 flex-shrink-0 px-1.5">
+              <span
+                className={`text-[11px] font-semibold flex-shrink-0 px-2 py-0.5 rounded-full ${
+                  pendingImages.length >= MAX_ATTACH_IMAGES
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-neutral-100 text-neutral-500'
+                }`}
+              >
                 {pendingImages.length}/{MAX_ATTACH_IMAGES}
               </span>
             </div>
@@ -1928,20 +1972,20 @@ export default function App() {
                 e.preventDefault();
                 if (canSend) sendMessage(input);
               }}
-              className="flex items-end gap-1.5 bg-neutral-100 rounded-[26px] p-1.5"
+              className="flex items-end gap-1.5 rounded-[28px] border border-neutral-200/90 bg-neutral-50/90 focus-within:bg-white focus-within:border-neutral-300 focus-within:shadow-md shadow-xs p-1.5 transition-all"
             >
-              {/* Image Attach Button (Gallery up to 10 / Camera) */}
+              {/* Attach / Upload Button */}
               <div ref={attachMenuRef} className="relative flex-shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowAttachMenu((prev) => !prev)}
                   className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
-                    pendingImages.length > 0
+                    pendingImages.length > 0 || showAttachMenu
                       ? 'bg-neutral-900 text-white'
                       : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-200/70'
                   }`}
-                  aria-label="Attach Images"
-                  title="Upload Photos (max 10) / Camera"
+                  aria-label="Upload Image"
+                  title="Upload / Camera / Paste"
                 >
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path
@@ -1954,26 +1998,33 @@ export default function App() {
                 </button>
 
                 {showAttachMenu && (
-                  <div className="absolute left-0 bottom-12 w-48 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5 z-50">
+                  <div className="absolute left-0 bottom-12 w-52 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5 z-50">
                     <button
                       type="button"
                       onClick={() => {
                         setShowAttachMenu(false);
                         galleryInputRef.current?.click();
                       }}
-                      className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 transition-colors"
+                      className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 transition-colors"
                     >
-                      <svg className="w-4 h-4 text-neutral-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="1.9"
-                          d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
-                        />
-                      </svg>
-                      <span>Gallery (max {MAX_ATTACH_IMAGES})</span>
+                      <span className="flex items-center gap-2.5">
+                        <svg className="w-4 h-4 text-neutral-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth="1.9"
+                            d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4"
+                          />
+                        </svg>
+                        <span>Upload</span>
+                      </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-md bg-neutral-100 text-neutral-500">
+                        Max {MAX_ATTACH_IMAGES}
+                      </span>
                     </button>
+
                     <div className="mx-3 my-0.5 border-t border-neutral-100" />
+
                     <button
                       type="button"
                       onClick={() => {
@@ -1991,7 +2042,25 @@ export default function App() {
                         />
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
                       </svg>
-                      <span>Take Photo</span>
+                      <span>Camera</span>
+                    </button>
+
+                    <div className="mx-3 my-0.5 border-t border-neutral-100" />
+
+                    <button
+                      type="button"
+                      onClick={handlePasteFromClipboardButton}
+                      className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 transition-colors"
+                    >
+                      <svg className="w-4 h-4 text-neutral-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="1.9"
+                          d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
+                        />
+                      </svg>
+                      <span>Paste Image</span>
                     </button>
                   </div>
                 )}
@@ -2002,7 +2071,6 @@ export default function App() {
                 rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onPaste={handleInputPaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -2022,7 +2090,7 @@ export default function App() {
                 autoComplete="off"
               />
 
-              {/* Voice Input Mic Button */}
+              {/* Voice Typing Mic Button */}
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
@@ -2032,7 +2100,7 @@ export default function App() {
                     : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-200/70'
                 }`}
                 aria-label="Voice Input"
-                title="Voice Input"
+                title="Voice Typing"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path
@@ -2044,7 +2112,7 @@ export default function App() {
                 </svg>
               </button>
 
-              {/* Send or Stop Button */}
+              {/* Dynamic Right Action Button: Stop (Busy) | Send (Has Text/Images) | Live Voice Call (Empty) */}
               {isBusy ? (
                 <button
                   type="button"
@@ -2055,11 +2123,10 @@ export default function App() {
                 >
                   <span className="w-3 h-3 rounded-[2px] bg-white" />
                 </button>
-              ) : (
+              ) : hasDraft ? (
                 <button
                   type="submit"
-                  disabled={!canSend}
-                  className="w-9 h-9 rounded-full bg-neutral-900 text-white flex items-center justify-center flex-shrink-0 disabled:opacity-30 hover:bg-neutral-800 transition-all"
+                  className="w-9 h-9 rounded-full bg-neutral-900 text-white flex items-center justify-center flex-shrink-0 hover:bg-neutral-800 active:scale-95 transition-all shadow-xs"
                   aria-label="Send"
                   title="Send"
                 >
@@ -2067,8 +2134,25 @@ export default function App() {
                     <path
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      strokeWidth="2.2"
-                      d="M5 12h14M12 5l7 7-7 7"
+                      strokeWidth="2.3"
+                      d="M12 19V5m0 0l-6 6m6-6l6 6"
+                    />
+                  </svg>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startLiveCall}
+                  className="w-9 h-9 rounded-full bg-neutral-900 hover:bg-neutral-800 active:scale-95 text-white flex items-center justify-center flex-shrink-0 transition-all shadow-xs"
+                  aria-label="Start Live Voice Call"
+                  title="Live Voice Call"
+                >
+                  <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2.1"
+                      d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"
                     />
                   </svg>
                 </button>
