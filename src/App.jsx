@@ -1,7 +1,5 @@
 // File: src/App.jsx
-// Vikash AI — Refined Modern AI UI
-// Header: Clean Icon-Only Sound Selector + New Chat | Bottom Bar: Upload/Camera/Paste + Input + Mic + Dynamic Live Call / Send Button
-// Global Clipboard Image Paste + Drag & Drop + Clear 10-Image Limit Alerts
+// Vikash AI — Refined Modern AI UI + Photo-Guided Try-On / Image Generation Routing
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -30,6 +28,7 @@ import {
   compressImageFile,
   createLowResArchiveThumbFromDataUrl,
   detectImageIntent,
+  detectImageEditOrTryOnIntent,
   detectRecallImageIntent
 } from './components/ImageWidgets';
 
@@ -62,19 +61,16 @@ export default function App() {
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [promptMenu, setPromptMenu] = useState(null);
 
-  // Multi-Image, Drag & Drop, Attach Popover & Lightbox States
   const [pendingImages, setPendingImages] = useState([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [lightboxImage, setLightboxImage] = useState(null);
 
-  // Live Voice Call States
   const [isLiveCallActive, setIsLiveCallActive] = useState(false);
   const [liveCallPhase, setLiveCallPhase] = useState('listening');
   const [isLiveMuted, setIsLiveMuted] = useState(false);
   const [liveInterimText, setLiveInterimText] = useState('');
 
-  // Refs
   const messagesRef = useRef(messages);
   const pendingImagesRef = useRef(pendingImages);
   const selectedVoiceRef = useRef(selectedVoice);
@@ -95,13 +91,11 @@ export default function App() {
   const cameraInputRef = useRef(null);
   const dragDepthRef = useRef(0);
 
-  // Audio / TTS Refs
   const activeAudioRef = useRef(null);
   const audioCacheRef = useRef(new Map());
   const speechStopFlagRef = useRef(false);
   const speechRecognitionRef = useRef(null);
 
-  // Live Call Refs
   const liveCallActiveRef = useRef(false);
   const liveMutedRef = useRef(false);
   const liveRecognitionRef = useRef(null);
@@ -145,7 +139,6 @@ export default function App() {
     });
   };
 
-  // Auto-grow textarea up to 3 lines (max 76px)
   useEffect(() => {
     const el = inputTextareaRef.current;
     if (!el) return;
@@ -153,7 +146,6 @@ export default function App() {
     el.style.height = `${Math.min(el.scrollHeight, 76)}px`;
   }, [input]);
 
-  // Check URL ?admin=true on mount & optionally fetch geolocation if already granted
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -197,7 +189,6 @@ export default function App() {
     })();
   }, []);
 
-  // Restore conversation from Supabase or fetch a fresh welcome greeting
   useEffect(() => {
     let cancelled = false;
 
@@ -280,7 +271,6 @@ export default function App() {
     };
   }, [sessionId, chatMode]);
 
-  // Close popovers on outside click
   useEffect(() => {
     if (!showVoiceMenu) return;
     const handleOutside = (e) => {
@@ -323,7 +313,6 @@ export default function App() {
     };
   }, [promptMenu]);
 
-  // Multi-Image Picker / Drop / Paste Handler (up to 10 images with clear limit alerts)
   const handleImageFilesPicked = async (fileList) => {
     setShowAttachMenu(false);
     const files = Array.from(fileList || []).filter((f) => f && f.type?.startsWith('image/'));
@@ -368,7 +357,6 @@ export default function App() {
     }
   };
 
-  // Extract pasted images from both clipboardData.files and clipboardData.items
   const extractImagesFromClipboardEvent = (e) => {
     const dt = e.clipboardData;
     if (!dt) return [];
@@ -390,7 +378,6 @@ export default function App() {
     return collected;
   };
 
-  // Global Paste + Drag & Drop listeners so Ctrl+V works anywhere in the chat window
   useEffect(() => {
     const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
 
@@ -444,7 +431,6 @@ export default function App() {
     };
   }, [showAdminModal]);
 
-  // One-tap Paste Image button inside the attach popover (works on mobile & desktop browsers that support clipboard.read)
   const handlePasteFromClipboardButton = async () => {
     setShowAttachMenu(false);
     try {
@@ -527,7 +513,6 @@ export default function App() {
     }
   };
 
-  // Prompt Context Menu (Mobile Long-Press & Desktop Right-Click)
   const openPromptMenuAt = (msg, clientX, clientY) => {
     if (!msg?.text) return;
     const menuWidth = 152;
@@ -591,7 +576,6 @@ export default function App() {
     }, 30);
   };
 
-  // Browser Web Speech Fallback
   const speakWithBrowserFallback = (text) =>
     new Promise((resolve) => {
       try {
@@ -1008,7 +992,12 @@ export default function App() {
     return { ok: true };
   };
 
-  const runImageEngineFlow = async (promptText, mode = 'generate', skipUserBubble = false) => {
+  const runImageEngineFlow = async (
+    promptText,
+    mode = 'generate',
+    skipUserBubble = false,
+    referenceImgs = []
+  ) => {
     const trimmed = String(promptText || '').trim();
     if (!trimmed || isBusy) return { ok: false };
 
@@ -1019,8 +1008,17 @@ export default function App() {
 
     scrollToBottom();
     if (!skipUserBubble) {
-      setMessages((prev) => [...prev, { id: 'u-' + Date.now(), sender: 'user', text: trimmed }]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: 'u-' + Date.now(),
+          sender: 'user',
+          text: trimmed,
+          userImages: referenceImgs.map((img) => img.previewUrl)
+        }
+      ]);
       setInput('');
+      setPendingImages([]);
     }
 
     const botMsgId = 'img-' + Date.now();
@@ -1042,11 +1040,37 @@ export default function App() {
     ]);
 
     try {
-      const res = await fetch(API_ENDPOINTS.IMAGE_ENGINE, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: trimmed, mode, history: recentHistory })
-      });
+      const [res, userArchiveRes] = await Promise.all([
+        fetch(API_ENDPOINTS.IMAGE_ENGINE, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: trimmed,
+            mode,
+            history: recentHistory,
+            referenceImages:
+              referenceImgs.length > 0
+                ? referenceImgs.slice(0, 3).map((img) => ({ mimeType: img.mimeType, data: img.data }))
+                : undefined
+          })
+        }),
+        referenceImgs.length > 0
+          ? fetch(API_ENDPOINTS.IMAGE_ENGINE, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'archive_user_thumbs',
+                thumbs: referenceImgs.map((img) => ({
+                  mimeType: 'image/jpeg',
+                  data: img.thumbBase64 || img.data
+                }))
+              })
+            })
+              .then((r) => (r.ok ? r.json() : { urls: [] }))
+              .catch(() => ({ urls: [] }))
+          : Promise.resolve({ urls: [] })
+      ]);
+
       const data = await res.json();
 
       if (data?.ok && data.imageUrl) {
@@ -1062,8 +1086,7 @@ export default function App() {
           isArchived: false
         };
 
-        const botReplyText =
-          data.mode === 'ai' ? 'यह रही आपकी HD इमेज:' : '';
+        const botReplyText = data.mode === 'ai' ? 'यह रही आपकी HD इमेज:' : '';
 
         setMessages((prev) =>
           prev.map((m) =>
@@ -1100,6 +1123,7 @@ export default function App() {
                 deviceInfo: clientDevice?.platform || '',
                 city: clientDevice?.locationText || '',
                 userPrompt: trimmed,
+                userImageUrls: userArchiveRes?.urls || [],
                 botReplyText: botReplyText || `Web Image: ${finalCard.title}`,
                 imageCard: {
                   mode: finalCard.mode,
@@ -1211,6 +1235,17 @@ export default function App() {
       return { ok: false };
     }
 
+    // 1. Photo-guided Try-On / Generation (user attached shirt/photo + asked to generate/wear it)
+    if (
+      attachedImgs.length > 0 &&
+      !options.isLiveCall &&
+      !isRetry &&
+      detectImageEditOrTryOnIntent(trimmed)
+    ) {
+      return runImageEngineFlow(trimmed, 'generate', false, attachedImgs);
+    }
+
+    // 2. Recall previous image
     if (
       attachedImgs.length === 0 &&
       !options.isLiveCall &&
@@ -1220,6 +1255,7 @@ export default function App() {
       return handleRecallPreviousImage(trimmed);
     }
 
+    // 3. Text-only Image Search or Generation
     if (attachedImgs.length === 0 && !options.isLiveCall && !isRetry) {
       const detectedImageMode = detectImageIntent(trimmed);
       if (detectedImageMode) {
@@ -1516,7 +1552,6 @@ export default function App() {
           </div>
         </button>
 
-        {/* Right Header Controls: Icon-Only Sound Selector + New Chat */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
           <div ref={voiceMenuRef} className="relative">
             <button
@@ -1877,7 +1912,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* Jump to Bottom Button */}
       {showScrollBottomBtn && !isLiveCallActive && (
         <button
           type="button"
@@ -1929,7 +1963,6 @@ export default function App() {
             }}
           />
 
-          {/* Attached Multi-Image Preview Strip */}
           {pendingImages.length > 0 && !isLiveCallActive && (
             <div className="flex items-center gap-2 px-1 overflow-x-auto pb-0.5">
               {pendingImages.map((img) => (
@@ -1974,7 +2007,6 @@ export default function App() {
               }}
               className="flex items-end gap-1.5 rounded-[28px] border border-neutral-200/90 bg-neutral-50/90 focus-within:bg-white focus-within:border-neutral-300 focus-within:shadow-md shadow-xs p-1.5 transition-all"
             >
-              {/* Attach / Upload Button */}
               <div ref={attachMenuRef} className="relative flex-shrink-0">
                 <button
                   type="button"
@@ -2090,7 +2122,6 @@ export default function App() {
                 autoComplete="off"
               />
 
-              {/* Voice Typing Mic Button */}
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
@@ -2112,7 +2143,6 @@ export default function App() {
                 </svg>
               </button>
 
-              {/* Dynamic Right Action Button: Stop (Busy) | Send (Has Text/Images) | Live Voice Call (Empty) */}
               {isBusy ? (
                 <button
                   type="button"
@@ -2162,7 +2192,6 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Prompt Copy / Edit Floating Context Menu */}
       {promptMenu && (
         <div
           ref={promptMenuRef}
@@ -2206,14 +2235,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Fullscreen Image Lightbox */}
       <ImageLightbox
         image={lightboxImage}
         onClose={() => setLightboxImage(null)}
         onRegenerateHD={(origPrompt) => runImageEngineFlow(origPrompt, 'generate', true)}
       />
 
-      {/* Secret Admin Dashboard Modal */}
       <AdminModal
         isOpen={showAdminModal}
         onClose={() => setShowAdminModal(false)}

@@ -1,9 +1,28 @@
 // File: src/components/ImageWidgets.jsx
-// Vikash AI — Image Intent & Recall Detector, Multi-Image Compressor, Low-Res Archiver, Mini-Game Loader, Clean HD Image Card & Lightbox
+// Vikash AI — Image Intent, Try-On/Reference Generation Detector, Multi-Image Compressor, Mini-Game Loader & HD Lightbox
 
 import React, { useState, useEffect, useRef } from 'react';
 
 export const MAX_ATTACH_IMAGES = 10;
+
+// Detect when user uploads a photo (e.g., shirt/pant/object) and asks to generate/try-on/recreate it
+export function detectImageEditOrTryOnIntent(text) {
+  const m = String(text || '').trim().toLowerCase();
+  if (!m || m.length > 260) return false;
+
+  const isTryOn =
+    /(?:पहन|पहना|पहनकर|पहन कर|pehen|pehan|wear|wearing|try on|मॉडल पर|इंसान पर|इंसान के ऊपर|लड़के पर|लड़की पर|लड़के के ऊपर|मुझ पर)/i.test(
+      m
+    ) && /(?:दिखाओ|दिखा दो|दिखाइए|बनाओ|बना दो|जनरेट|generate|show|create|make|render)/i.test(m);
+
+  const isExplicitGenerate =
+    /(?:जनरेट|generate|बनाओ|बना दो|बना के दो|बनाकर दो|बनाइए|edit|convert|transform|recreate|cartoon|anime|ghibli|sketch|wallpaper|poster|3d)/i.test(
+      m
+    ) &&
+    !/(?:code|कोड|error|एरर|solve|सॉल्व|हल|explain|समझाओ|read|पढ़ो|price|कीमत|कितने का)/i.test(m);
+
+  return isTryOn || isExplicitGenerate;
+}
 
 export function detectRecallImageIntent(text) {
   const m = String(text || '').trim().toLowerCase();
@@ -45,13 +64,13 @@ export function detectImageIntent(text) {
     );
 
   const hasGenerateVerb =
-    /(?:generate|create|make|draw|design|paint|render|imagine|बनाओ|बना दो|बना के दो|बनाकर दो|बनाइए|जनरेट|बना दे|ड्रॉ|डिज़ाइन)/i.test(
+    /(?:generate|create|make|draw|design|paint|render|imagine|regenerate|बनाओ|बना दो|बना के दो|बनाकर दो|बनाइए|जनरेट|रीजेनरेट|बना दे|ड्रॉ|डिज़ाइन)/i.test(
       m
     );
 
   if (
     (hasImageNoun && hasGenerateVerb) ||
-    /^(?:draw|paint|sketch|generate|imagine)\s+/i.test(m) ||
+    /^(?:draw|paint|sketch|generate|imagine|regenerate)\s+/i.test(m) ||
     /(?:ai से|ai se)\s*(?:image|photo|फोटो|इमेज|तस्वीर|नक्शा)?\s*(?:बनाओ|बना दो|banao|bana do|generate)/i.test(m)
   ) {
     return 'generate';
@@ -435,7 +454,6 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
 
   return (
     <div className="max-w-[340px] sm:max-w-sm rounded-2xl border border-neutral-200/80 bg-white shadow-sm overflow-hidden">
-      {/* Image Surface */}
       <div
         onClick={() =>
           onOpenLightbox?.({
@@ -466,7 +484,6 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
         </span>
       </div>
 
-      {/* Footer Actions */}
       <div className="p-3 space-y-2.5">
         {isWeb && displayCaption && (
           <div className="text-xs font-semibold text-neutral-900 line-clamp-2 leading-snug">

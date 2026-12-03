@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Proven Working Personal Assistant Backend + LinkedIn Archive + Multi-Image Vision (up to 10) + Supabase Archive Logging
+// Vikash AI — Proven Working Personal Assistant Backend + LinkedIn Archive + Multi-Image Vision + Built-in Image Awareness
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -230,14 +230,17 @@ function classifyUserIntent(message, chatMode = 'default') {
         )));
 
   const needsInstagramStats =
-    /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|view|views|व्यू|व्यूज|व्यूज़|comment|comments|कमेंट|कमेंट्स|reel|reels|रील|रील्स|रियल|creator/i.test(
+    /instagram|insta|इंस्टा|इंस्टाग्राम|follower|followers|following|फॉलोअर|फॉलोअर्स|फॉलोइंग|reel|reels|रील|रील्स/i.test(
       m
-    );
+    ) ||
+    (asksAboutVikash &&
+      /post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|comment|comments|कमेंट|कमेंट्स/i.test(
+        m
+      ));
 
   const needsFacebookStats =
-    /facebook|fb|फेसबुक|page|पेज|post|posts|पोस्ट|पोस्ट्स|like|likes|लाइक|लाइक्स|comment|comments|कमेंट|कमेंट्स|follower|followers|फॉलोअर|फॉलोअर्स/i.test(
-      m
-    );
+    /facebook|fb|फेसबुक|fb page|facebook page/i.test(m) ||
+    (/facebook|fb|फेसबुक/i.test(m) && /post|posts|पोस्ट|like|likes|लाइक|comment|follower/i.test(m));
 
   const asksExternalUniversityOrSite =
     /\b(?:aku|aktu|ddu|dddugu|bhu|du|jnu|iit|nit|cbse|bseb|upmsp|ssc|upsc|rrb|nta|sarkari|portal|university|result|admit card|syllabus|official|website)\b/i.test(
@@ -982,8 +985,8 @@ function buildModularSystemPrompt({
   ist
 }) {
   const lines = [
-    'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
-    'STRICT IDENTITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Even if a user asks "अपने बारे में बताओ", introduce yourself as Vikash AI (created by Vikash Kumar Gupta) and ALWAYS refer to Vikash in the THIRD PERSON ("विकास", "वे", "उनका") — NEVER say "मेरा जन्म 6 जून को हुआ" or "मेरे दोस्त का नाम आकाश है".',
+    'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant with built-in HD Image Generation (FLUX.1), Web Image Search, Vision Analysis, and Multi-Voice Audio, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
+    'STRICT IDENTITY & CAPABILITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Always refer to Vikash in the THIRD PERSON ("विकास", "वे", "उनका"). IMPORTANT: You DO have a built-in HD Image Generation engine right inside this app — NEVER tell the user "I cannot generate images" or recommend external paid tools like Midjourney, DALL-E 3, or Leonardo.ai. If a user critiques a generated image (e.g., says it looks artificial), acknowledge it warmly and invite them to say "दोबारा और ज्यादा रियलिस्टिक फोटो जनरेट करो" or specify the exact lighting/outfit/background they want so you can regenerate a much better photo right here.',
     'Style & Script Rules: Friendly, smart, natural conversational Hindi/Hinglish (or pure English if the user asks in English). ALWAYS write Hindi words in clean Devanagari script (e.g., "सबसे बड़ा या सबसे छोटा एलिमेंट ढूँढते हैं") and keep English/technical terms in English script (e.g., "Heap Sort", "Binary Tree", "React", "API"). Strictly use ONLY Devanagari and Latin (English) scripts — NEVER output Urdu, Arabic, or Bengali characters.',
     'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
     `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For festival dates (like Diwali, Holi, Chhath), movie/game/event release dates (like Avengers: Doomsday), or live facts, ALWAYS verify the latest UPDATED official date from google_search instead of relying on outdated memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}). CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID from memory (broken links are strictly forbidden). Output a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; otherwise, give either the verified official channel link (e.g., https://www.youtube.com/@GateSmashers) OR a working YouTube search link using "+" for spaces (e.g., https://www.youtube.com/results?search_query=Hanuman+Chalisa+T+Series) so it always opens cleanly without breaking. For weather questions without a city or GPS location, ask which city's weather they want.`,
@@ -1137,7 +1140,7 @@ function selectContextActionButtons(message, socialLinks) {
   if (/github|repo|प्रोजेक्ट|project/i.test(m) && socialLinks.github) {
     btns.push({ label: 'GitHub Profile', href: socialLinks.github, type: 'GITHUB' });
   }
-  if (/instagram|insta|इंस्टा|follower|post|photo|फोटो|like|comment/i.test(m) && socialLinks.instagram) {
+  if (/instagram|insta|इंस्टा|follower|followers|reel|reels/i.test(m) && socialLinks.instagram) {
     btns.push({ label: 'Instagram', href: socialLinks.instagram, type: 'INSTAGRAM' });
   }
   if (
@@ -1554,7 +1557,6 @@ export default async (req) => {
 
     const userMessage = String(body.message || '').trim();
 
-    // Support both new `images` array (up to 10) and legacy single `image` object
     const rawImages = Array.isArray(body.images)
       ? body.images
       : body.image && typeof body.image === 'object'

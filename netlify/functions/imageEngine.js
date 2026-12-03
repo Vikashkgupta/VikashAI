@@ -2,7 +2,7 @@
 // Vikash AI — Dual Image Engine:
 // 1) Web Search (Wikimedia Commons / Wikipedia HD)
 // 2) AI Generation: Cloudflare Workers AI FLUX.1-schnell (0 Watermark, Sharp 8-Step HD) + Pollinations Fallback
-// 3) Culturally & Physically Accurate Prompt Refinement + Low-Res Supabase Archiver
+// 3) Vision-Guided Photo Try-On / Reference Prompting + Raw Candid Realism + Low-Res Supabase Archiver
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -133,6 +133,7 @@ async function logImageTurnToSupabase({
   deviceInfo,
   city,
   userPrompt,
+  userImageUrls = [],
   botReplyText,
   imageCard
 }) {
@@ -150,9 +151,14 @@ async function logImageTurnToSupabase({
       : null;
 
   const prevConv = existingRow && Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
+  const userTurn = { role: 'user', text: userPrompt, ts: nowIso };
+  if (Array.isArray(userImageUrls) && userImageUrls.length > 0) {
+    userTurn.images = userImageUrls.slice(0, 10);
+  }
+
   const updatedConv = [
     ...prevConv,
-    { role: 'user', text: userPrompt, ts: nowIso },
+    userTurn,
     {
       role: 'model',
       text: botReplyText || (imageCard?.mode === 'ai' ? 'AI Image Generated' : 'Web Image Shown'),
@@ -193,11 +199,15 @@ async function logImageTurnToSupabase({
   );
 }
 
-// Convert Hindi/Hinglish user request into an ultra-accurate, visually concrete English prompt for FLUX
-async function refinePromptWithGemini(userPrompt, mode = 'generate', history = []) {
+// Convert Hindi/Hinglish request (+ optional uploaded reference images) into a hyper-accurate English prompt for FLUX
+async function refinePromptWithGemini(userPrompt, mode = 'generate', history = [], referenceImages = []) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const fallbackClean = String(userPrompt || '').trim();
   if (!apiKey || !fallbackClean) return fallbackClean;
+
+  const validRefs = (Array.isArray(referenceImages) ? referenceImages : [])
+    .filter((img) => img && img.data && img.mimeType)
+    .slice(0, 3);
 
   const contextLines = (Array.isArray(history) ? history : [])
     .filter((h) => h && h.text)
@@ -212,16 +222,26 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate', history = [
   const instruction =
     mode === 'search'
       ? `Convert the user's Hindi/Hinglish/English image request (resolving pronouns like "इसे/यह" using RECENT CHAT CONTEXT if provided) into a concise 2 to 6 word English Wikipedia/Wikimedia image search query. Output ONLY the clean English search query, nothing else.`
-      : `You are an expert visual prompt engineer for FLUX.1 image generation. Translate and expand the user's Hindi/Hinglish/English request into a highly specific, concrete, visually accurate English prompt (55 to 75 words).
-CRITICAL VISUAL ACCURACY RULES:
-1. Fix voice-to-text typos (e.g., "पंत" -> "track pant", "समुद्र के ऊपर उड़ता हुआ" -> "flying high in the sky far above the ocean").
-2. AUTHENTIC INDIAN ICONOGRAPHY: Never just write a deity's name — explicitly describe their true traditional appearance so the image model renders them accurately:
-   - Lord Hanuman (हनुमान जी): Divine Hindu Vanara (monkey-faced) deity with authentic noble simian facial features, clean-shaven face (NO human beard or mustache), radiant saffron-golden aura, ornate golden crown (mukut), sacred red tilak on forehead, traditional orange saffron dhoti, sacred thread (janeu), golden mace (gada) held firmly in hand, long curved tail, divine heroic muscular build.
-   - Lord Shiva (महादेव/शिव जी): Calm serene clean-shaven yogic face, crescent moon in matted hair (jata), blue throat, third eye tilak, Rudraksha beads, serpent around neck, holding golden trident (trishul).
-   - Lord Krishna / Ram / Ganesha / Durga: Explicitly describe their exact iconic attributes, attire, and serene traditional features.
-3. EXACT ACTION, POSE & CAMERA PERSPECTIVE: If the user asks for "flying / उड़ता हुआ" over ocean/mountains/city, explicitly specify an aerial wide-angle view with the figure soaring HIGH in the open sky among golden clouds, body horizontal or diagonally angled forward in true flight with one arm outstretched, feet completely off the water/ground, and the vast deep blue ocean waves visible far below. NEVER let a flying subject look like they are standing or running on water.
-4. Use Recent Chat Context if the user refers to a previous item ("इस पैंट को", "इसे").
-5. Keep lighting cinematic, anatomy accurate, sharp focus, zero text, zero watermarks. Output ONLY the final English prompt.`;
+      : `You are an expert visual prompt engineer for FLUX.1 image generation. Translate and expand the user's Hindi/Hinglish/English request into a concrete, visually accurate English prompt (60 to 85 words).
+
+CRITICAL VISUAL REALISM & ACCURACY RULES:
+1. REFERENCE PHOTO HANDLING (if an image is attached): Carefully examine the attached photo (clothing item, shirt, pants, product, or person) and describe EVERY visible visual detail precisely — exact color shade, fabric texture (cotton/linen/denim/knit), collar type, buttons, chest pockets, pattern/print, fit, and cuffs — then place that EXACT item naturally on the requested person/scene (e.g., an authentic Indian young man wearing that exact shirt with dark jeans in natural daylight).
+2. TRUE CANDID PHOTOGRAPHY FOR HUMANS (ANTI-PLASTIC / ANTI-AI LOOK): Whenever generating a human, boy, girl, portrait, or outfit photo, NEVER use buzzwords like "ultra-realistic", "4k", "8k", "cinematic golden glow", "flawless skin", or "studio perfection" (those create fake waxy AI faces). Instead, ALWAYS describe: "raw candid unposed photograph shot on a 35mm DSLR camera with 50mm f/2.2 lens, overcast natural outdoor daylight, authentic natural human skin texture with subtle pores and minor natural imperfections, slight organic film grain, realistic hair strands, true-to-life fabric creases, natural relaxed expression, unedited real-world photo".
+3. AUTHENTIC INDIAN ICONOGRAPHY (when deities/mythology are requested):
+   - Lord Hanuman (हनुमान जी): Divine Hindu Vanara (monkey-faced) deity with authentic noble simian facial features, clean-shaven face (NO human beard or mustache), ornate golden crown (mukut), sacred red tilak, traditional orange saffron dhoti, sacred thread (janeu), golden mace (gada), long curved tail, heroic muscular build.
+   - Lord Shiva / Krishna / Ram / Ganesha / Durga: Explicitly describe exact traditional attributes and serene iconography.
+4. EXACT ACTION & PERSPECTIVE: If asked for "flying / उड़ता हुआ" over ocean/mountains, specify an aerial wide-angle view soaring HIGH in the sky among clouds with feet far above the water. Fix voice-to-text typos ("पंत" -> "track pant").
+5. Zero text overlays, zero watermarks. Output ONLY the final English prompt.`;
+
+  const userParts = [{ text: promptInput }];
+  for (const ref of validRefs) {
+    userParts.push({
+      inlineData: {
+        mimeType: String(ref.mimeType),
+        data: String(ref.data)
+      }
+    });
+  }
 
   const models = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
 
@@ -237,11 +257,11 @@ CRITICAL VISUAL ACCURACY RULES:
           },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: instruction }] },
-            contents: [{ role: 'user', parts: [{ text: promptInput }] }],
-            generationConfig: { temperature: 0.35, maxOutputTokens: 200 }
+            contents: [{ role: 'user', parts: userParts }],
+            generationConfig: { temperature: 0.35, maxOutputTokens: 240 }
           })
         },
-        4500
+        validRefs.length > 0 ? 8000 : 4500
       );
 
       if (res.ok) {
@@ -365,7 +385,7 @@ async function generateWithCloudflareFlux(refinedPrompt, originalPrompt) {
           steps: 8
         })
       },
-      14000
+      15000
     );
 
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
@@ -410,8 +430,8 @@ async function generateWithCloudflareFlux(refinedPrompt, originalPrompt) {
 }
 
 // 2B. Backup: Pollinations FLUX (only used if Cloudflare keys aren't set yet or daily quota reached)
-async function generateAIImage(rawPrompt, history = []) {
-  const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history);
+async function generateAIImage(rawPrompt, history = [], referenceImages = []) {
+  const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history, referenceImages);
 
   const cfResult = await generateWithCloudflareFlux(refinedPrompt, rawPrompt);
   if (cfResult?.ok) return cfResult;
@@ -488,6 +508,7 @@ export default async (req) => {
         deviceInfo: body.deviceInfo,
         city: body.city,
         userPrompt: body.userPrompt || '',
+        userImageUrls: Array.isArray(body.userImageUrls) ? body.userImageUrls : [],
         botReplyText: body.botReplyText || '',
         imageCard: {
           ...(body.imageCard || {}),
@@ -511,6 +532,7 @@ export default async (req) => {
   const prompt = String(body.prompt || '').trim();
   const mode = body.mode === 'search' ? 'search' : 'generate';
   const history = Array.isArray(body.history) ? body.history : [];
+  const referenceImages = Array.isArray(body.referenceImages) ? body.referenceImages : [];
 
   if (!prompt) {
     return jsonResponse(400, { ok: false, error: 'Empty image prompt' });
@@ -521,6 +543,6 @@ export default async (req) => {
     return jsonResponse(200, webResult);
   }
 
-  const aiResult = await generateAIImage(prompt, history);
+  const aiResult = await generateAIImage(prompt, history, referenceImages);
   return jsonResponse(200, aiResult);
 };
