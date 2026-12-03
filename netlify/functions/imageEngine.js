@@ -1,5 +1,8 @@
 // File: netlify/functions/imageEngine.js
-// Vikash AI — Dual Image Engine (Wikimedia Web Fetch + Free Pollinations FLUX HD Generation) + Context-Aware Prompting + Low-Res Supabase Archiver
+// Vikash AI — Dual Image Engine:
+// 1) Web Search (Wikimedia Commons / Wikipedia HD)
+// 2) AI Generation: Cloudflare Workers AI FLUX.1-schnell (Primary — 0 Watermark, ~150+ Free HD/day) + Pollinations Fallback
+// 3) Low-Res Supabase Archiver for Admin & Chat Recall
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -159,7 +162,7 @@ async function logImageTurnToSupabase({
         title: imageCard?.title || '',
         sourceName: imageCard?.sourceName || '',
         sourceUrl: imageCard?.sourceUrl || '',
-        modelUsed: imageCard?.modelUsed || 'FLUX',
+        modelUsed: imageCard?.modelUsed || 'FLUX HD',
         originalPrompt: imageCard?.originalPrompt || userPrompt,
         isArchived: true
       },
@@ -190,7 +193,7 @@ async function logImageTurnToSupabase({
   );
 }
 
-// Convert Hindi/Hinglish user request (plus recent chat context) into a clean English search query or vivid AI image prompt
+// Convert Hindi/Hinglish user request (plus recent chat context) into a clean English search query or sharp FLUX prompt
 async function refinePromptWithGemini(userPrompt, mode = 'generate', history = []) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const fallbackClean = String(userPrompt || '').trim();
@@ -208,8 +211,8 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate', history = [
 
   const instruction =
     mode === 'search'
-      ? `Convert the user's Hindi/Hinglish/English image request (resolving any pronouns like "इसे/यह" using RECENT CHAT CONTEXT if provided) into a concise 2 to 6 word English Wikipedia/Wikimedia image search query. Output ONLY the clean English search query, nothing else.`
-      : `Convert the user's Hindi/Hinglish/English request into a vivid, realistic, high-definition English prompt for FLUX AI image generation (max 40 words). Fix voice-to-text typos (e.g., "पंत" -> "pant / track pant"). If the user refers to something from RECENT CHAT CONTEXT (like a track pant, product, or person), describe that exact item clearly in the prompt. Output ONLY the English prompt, no quotes or extra explanation.`;
+      ? `Convert the user's Hindi/Hinglish/English image request (resolving pronouns like "इसे/यह" using RECENT CHAT CONTEXT if provided) into a concise 2 to 6 word English Wikipedia/Wikimedia image search query. Output ONLY the clean English search query, nothing else.`
+      : `Convert the user's Hindi/Hinglish/English request into a vivid, ultra-sharp, realistic, high-definition English prompt for FLUX AI image generation (max 42 words). Fix voice-to-text typos (e.g., "पंत" -> "pant / track pant"). If the user refers to something from RECENT CHAT CONTEXT, describe that exact subject clearly. Include crisp lighting and sharp focus details, no watermarks or text. Output ONLY the English prompt.`;
 
   const models = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 
@@ -329,72 +332,124 @@ async function searchWebImage(rawQuery, history = []) {
   return { ok: false, mode: 'web', searchQuery, error: 'No matching web image found.' };
 }
 
-// 2. 100% Free Full HD AI Image Generation (Pollinations FLUX Primary + Direct URL Rescue)
-async function generateAIImage(rawPrompt, history = []) {
-  const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history);
-  const seed = Math.floor(Math.random() * 999999) + 1;
-  const encodedPrompt = encodeURIComponent(refinedPrompt.slice(0, 380));
-  const pollinationsKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
+// 2A. Primary: Cloudflare Workers AI — FLUX.1-schnell (Zero Watermark, Sharp 1024x1024 HD, 10,000 Free Neurons/day)
+async function generateWithCloudflareFlux(refinedPrompt) {
+  const accountId = String(process.env.CF_ACCOUNT_ID || '').trim();
+  const apiToken = String(process.env.CF_API_TOKEN || '').trim();
+  if (!accountId || !apiToken) return null;
 
-  // Primary free HD endpoint (no credit card, no HTTP 402)
-  const legacyPollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
-  const genPollinationsUrl = `https://gen.pollinations.ai/image/${encodedPrompt}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+  try {
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+      accountId
+    )}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
 
-  const candidates = pollinationsKey
-    ? [
-        { url: genPollinationsUrl, headers: { Authorization: `Bearer ${pollinationsKey}` }, label: 'FLUX (Pollinations)' },
-        { url: legacyPollinationsUrl, headers: {}, label: 'FLUX (Free HD)' }
-      ]
-    : [
-        { url: legacyPollinationsUrl, headers: {}, label: 'FLUX (Free HD)' },
-        { url: genPollinationsUrl, headers: {}, label: 'FLUX (Pollinations)' }
-      ];
-
-  for (const cand of candidates) {
-    try {
-      const res = await fetchWithTimeout(
-        cand.url,
-        {
-          method: 'GET',
-          headers: {
-            'User-Agent': 'VikashAI/1.0 (https://vikashaiai.netlify.app)',
-            Accept: 'image/jpeg,image/png,image/webp,*/*',
-            ...cand.headers
-          }
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json'
         },
-        7500
-      );
+        body: JSON.stringify({
+          prompt: refinedPrompt,
+          steps: 6
+        })
+      },
+      12000
+    );
 
-      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
-      if (res.ok && contentType.startsWith('image/')) {
-        const buf = await res.arrayBuffer();
-        if (buf && buf.byteLength > 1500) {
-          const mime = contentType.split(';')[0] || 'image/jpeg';
-          const base64 = arrayBufferToBase64(buf);
-          return {
-            ok: true,
-            mode: 'ai',
-            imageUrl: `data:${mime};base64,${base64}`,
-            title: refinedPrompt.slice(0, 80),
-            promptUsed: refinedPrompt,
-            modelUsed: cand.label
-          };
-        }
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      const base64Img = data?.result?.image || data?.image || '';
+      if (base64Img) {
+        return {
+          ok: true,
+          mode: 'ai',
+          imageUrl: base64Img.startsWith('data:image/')
+            ? base64Img
+            : `data:image/jpeg;base64,${base64Img}`,
+          title: refinedPrompt,
+          promptUsed: refinedPrompt,
+          modelUsed: 'FLUX.1 HD'
+        };
       }
-      console.log(`[Vikash AI Fallback] Pollinations ${cand.label} returned HTTP ${res.status} (${contentType})`);
-    } catch (err) {
-      console.log(`[Vikash AI Fallback] Pollinations ${cand.label} timed out or failed:`, err?.name || err?.message);
+    } else if (res.ok && contentType.startsWith('image/')) {
+      const buf = await res.arrayBuffer();
+      if (buf && buf.byteLength > 1500) {
+        const mime = contentType.split(';')[0] || 'image/jpeg';
+        return {
+          ok: true,
+          mode: 'ai',
+          imageUrl: `data:${mime};base64,${arrayBufferToBase64(buf)}`,
+          title: refinedPrompt,
+          promptUsed: refinedPrompt,
+          modelUsed: 'FLUX.1 HD'
+        };
+      }
+    } else {
+      const errTxt = await res.text().catch(() => '');
+      console.log(`[Vikash AI Fallback] Cloudflare FLUX HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
     }
+  } catch (err) {
+    console.log('[Vikash AI Fallback] Cloudflare FLUX error:', err?.name || err?.message);
   }
 
-  // Smart Direct-URL Fallback: If server-side fetch exceeded 7.5s, let the browser load the HD FLUX image directly without Netlify timing out
+  return null;
+}
+
+// 2B. Backup: Pollinations FLUX (only used if Cloudflare keys aren't set yet or daily quota reached)
+async function generateAIImage(rawPrompt, history = []) {
+  const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history);
+
+  // Try Cloudflare Workers AI (Zero Watermark, Sharp Full HD) first
+  const cfResult = await generateWithCloudflareFlux(refinedPrompt);
+  if (cfResult?.ok) return cfResult;
+
+  // Fallback to Pollinations if CF_ACCOUNT_ID / CF_API_TOKEN are not configured
+  const seed = Math.floor(Math.random() * 999999) + 1;
+  const encodedPrompt = encodeURIComponent(refinedPrompt.slice(0, 380));
+  const legacyPollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+
+  try {
+    const res = await fetchWithTimeout(
+      legacyPollinationsUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'VikashAI/1.0 (https://vikashaiai.netlify.app)',
+          Accept: 'image/jpeg,image/png,image/webp,*/*'
+        }
+      },
+      7500
+    );
+
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && contentType.startsWith('image/')) {
+      const buf = await res.arrayBuffer();
+      if (buf && buf.byteLength > 1500) {
+        const mime = contentType.split(';')[0] || 'image/jpeg';
+        return {
+          ok: true,
+          mode: 'ai',
+          imageUrl: `data:${mime};base64,${arrayBufferToBase64(buf)}`,
+          title: refinedPrompt,
+          promptUsed: refinedPrompt,
+          modelUsed: 'FLUX (Backup)'
+        };
+      }
+    }
+  } catch {}
+
   return {
     ok: true,
     mode: 'ai',
     imageUrl: legacyPollinationsUrl,
-    title: refinedPrompt.slice(0, 80),
+    title: refinedPrompt,
     promptUsed: refinedPrompt,
-    modelUsed: 'FLUX HD'
+    modelUsed: 'FLUX (Backup)'
   };
 }
 
@@ -448,7 +503,7 @@ export default async (req) => {
     return jsonResponse(200, { ok: true, urls });
   }
 
-  // Action 3: Dual Image Engine (Web Search vs. Free Pollinations FLUX HD Generation)
+  // Action 3: Dual Image Engine
   const prompt = String(body.prompt || '').trim();
   const mode = body.mode === 'search' ? 'search' : 'generate';
   const history = Array.isArray(body.history) ? body.history : [];
