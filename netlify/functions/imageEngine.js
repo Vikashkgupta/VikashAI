@@ -1,5 +1,5 @@
 // File: netlify/functions/imageEngine.js
-// Vikash AI — Dual Image Engine (Wikimedia Web Fetch + Hugging Face FLUX HD Generation) + Low-Res Supabase Storage Archiver
+// Vikash AI — Dual Image Engine (Wikimedia Web Fetch + Free Pollinations FLUX HD Generation) + Context-Aware Prompting + Low-Res Supabase Archiver
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -17,7 +17,7 @@ function jsonResponse(status, body) {
   });
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -123,7 +123,7 @@ async function uploadThumbnailToSupabase(base64Data, mimeType = 'image/jpeg', fo
   }
 }
 
-// Log an AI/Web image turn into personal_chat_sessions so Admin & Page Refresh can see the low-res archive
+// Log an AI/Web image turn into personal_chat_sessions so Admin & Page Refresh can see the archive
 async function logImageTurnToSupabase({
   sessionId,
   visitorName,
@@ -190,16 +190,26 @@ async function logImageTurnToSupabase({
   );
 }
 
-// Convert Hindi/Hinglish user request into a clean English search query or vivid AI image prompt
-async function refinePromptWithGemini(userPrompt, mode = 'generate') {
+// Convert Hindi/Hinglish user request (plus recent chat context) into a clean English search query or vivid AI image prompt
+async function refinePromptWithGemini(userPrompt, mode = 'generate', history = []) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const fallbackClean = String(userPrompt || '').trim();
   if (!apiKey || !fallbackClean) return fallbackClean;
 
+  const contextLines = (Array.isArray(history) ? history : [])
+    .filter((h) => h && h.text)
+    .slice(-4)
+    .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${String(h.text).slice(0, 180)}`)
+    .join('\n');
+
+  const promptInput = contextLines
+    ? `RECENT CHAT CONTEXT:\n${contextLines}\n\nCURRENT USER REQUEST:\n${fallbackClean}`
+    : fallbackClean;
+
   const instruction =
     mode === 'search'
-      ? `Convert the user's Hindi/Hinglish/English image request into a concise 2 to 6 word English Wikipedia/Wikimedia image search query. Output ONLY the clean English search query, nothing else. Examples: "भारत का राजनीतिक नक्शा दिखाओ" -> "Political map of India", "human heart diagram dikhao" -> "Human heart anatomy diagram", "ताज महल की फोटो" -> "Taj Mahal Agra".`
-      : `Convert the user's Hindi/Hinglish/English request into a vivid, detailed, high-definition English prompt for FLUX AI image generation (max 45 words). Include crisp lighting, sharp focus, and high detail. Output ONLY the English prompt, no quotes or extra explanation.`;
+      ? `Convert the user's Hindi/Hinglish/English image request (resolving any pronouns like "इसे/यह" using RECENT CHAT CONTEXT if provided) into a concise 2 to 6 word English Wikipedia/Wikimedia image search query. Output ONLY the clean English search query, nothing else.`
+      : `Convert the user's Hindi/Hinglish/English request into a vivid, realistic, high-definition English prompt for FLUX AI image generation (max 40 words). Fix voice-to-text typos (e.g., "पंत" -> "pant / track pant"). If the user refers to something from RECENT CHAT CONTEXT (like a track pant, product, or person), describe that exact item clearly in the prompt. Output ONLY the English prompt, no quotes or extra explanation.`;
 
   const models = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 
@@ -215,11 +225,11 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate') {
           },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: instruction }] },
-            contents: [{ role: 'user', parts: [{ text: fallbackClean }] }],
+            contents: [{ role: 'user', parts: [{ text: promptInput }] }],
             generationConfig: { temperature: 0.3, maxOutputTokens: 120 }
           })
         },
-        4500
+        3800
       );
 
       if (res.ok) {
@@ -229,6 +239,7 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate') {
             ?.map((p) => p.text || '')
             .join('')
             .replace(/^["'`]+|["'`]+$/g, '')
+            .replace(/\s+/g, ' ')
             .trim() || '';
         if (text) return text;
       }
@@ -239,8 +250,8 @@ async function refinePromptWithGemini(userPrompt, mode = 'generate') {
 }
 
 // 1. Fast Web Image Search via Wikimedia Commons & Wikipedia (HD 1600px)
-async function searchWebImage(rawQuery) {
-  const searchQuery = await refinePromptWithGemini(rawQuery, 'search');
+async function searchWebImage(rawQuery, history = []) {
+  const searchQuery = await refinePromptWithGemini(rawQuery, 'search', history);
   const headers = {
     'User-Agent': 'VikashAI/1.0 (https://vikashaiai.netlify.app; contact@vikash.ai)'
   };
@@ -318,82 +329,72 @@ async function searchWebImage(rawQuery) {
   return { ok: false, mode: 'web', searchQuery, error: 'No matching web image found.' };
 }
 
-// 2. Full HD AI Image Generation via Hugging Face Inference API (FLUX.1-schnell + SDXL fallback)
-async function generateAIImageWithHuggingFace(rawPrompt) {
-  const hfToken = String(process.env.HF_API_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
-  if (!hfToken) {
-    return {
-      ok: false,
-      mode: 'ai',
-      missingToken: true,
-      error:
-        'Hugging Face API Token सेट नहीं है। कृपया Netlify Environment Variables में HF_API_TOKEN जोड़ें।'
-    };
-  }
+// 2. 100% Free Full HD AI Image Generation (Pollinations FLUX Primary + Direct URL Rescue)
+async function generateAIImage(rawPrompt, history = []) {
+  const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history);
+  const seed = Math.floor(Math.random() * 999999) + 1;
+  const encodedPrompt = encodeURIComponent(refinedPrompt.slice(0, 380));
+  const pollinationsKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
 
-  const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate');
-  const models = [
-    'black-forest-labs/FLUX.1-schnell',
-    'stabilityai/stable-diffusion-xl-base-1.0'
-  ];
+  // Primary free HD endpoint (no credit card, no HTTP 402)
+  const legacyPollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+  const genPollinationsUrl = `https://gen.pollinations.ai/image/${encodedPrompt}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
 
-  let lastError = 'Image generation failed';
+  const candidates = pollinationsKey
+    ? [
+        { url: genPollinationsUrl, headers: { Authorization: `Bearer ${pollinationsKey}` }, label: 'FLUX (Pollinations)' },
+        { url: legacyPollinationsUrl, headers: {}, label: 'FLUX (Free HD)' }
+      ]
+    : [
+        { url: legacyPollinationsUrl, headers: {}, label: 'FLUX (Free HD)' },
+        { url: genPollinationsUrl, headers: {}, label: 'FLUX (Pollinations)' }
+      ];
 
-  for (const model of models) {
-    const endpoint = `https://router.huggingface.co/hf-inference/models/${model}`;
+  for (const cand of candidates) {
     try {
       const res = await fetchWithTimeout(
-        endpoint,
+        cand.url,
         {
-          method: 'POST',
+          method: 'GET',
           headers: {
-            Authorization: `Bearer ${hfToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'image/png'
-          },
-          body: JSON.stringify({
-            inputs: refinedPrompt,
-            parameters: {
-              width: 1024,
-              height: 1024,
-              num_inference_steps: model.includes('FLUX') ? 4 : 25
-            }
-          })
+            'User-Agent': 'VikashAI/1.0 (https://vikashaiai.netlify.app)',
+            Accept: 'image/jpeg,image/png,image/webp,*/*',
+            ...cand.headers
+          }
         },
-        25000
+        7500
       );
 
       const contentType = String(res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && contentType.startsWith('image/')) {
         const buf = await res.arrayBuffer();
-        if (buf && buf.byteLength > 1000) {
-          const mime = contentType.split(';')[0] || 'image/png';
+        if (buf && buf.byteLength > 1500) {
+          const mime = contentType.split(';')[0] || 'image/jpeg';
           const base64 = arrayBufferToBase64(buf);
           return {
             ok: true,
             mode: 'ai',
             imageUrl: `data:${mime};base64,${base64}`,
+            title: refinedPrompt.slice(0, 80),
             promptUsed: refinedPrompt,
-            modelUsed: model.split('/').pop()
+            modelUsed: cand.label
           };
         }
       }
-
-      const errText = await res.text().catch(() => '');
-      lastError = `${model} (${res.status}): ${errText.slice(0, 140)}`;
-      console.log(`[Vikash AI Fallback] HF model ${model} failed:`, lastError);
+      console.log(`[Vikash AI Fallback] Pollinations ${cand.label} returned HTTP ${res.status} (${contentType})`);
     } catch (err) {
-      lastError = `${model}: ${err?.name === 'AbortError' ? 'timeout' : err?.message || 'error'}`;
-      console.log(`[Vikash AI Fallback] HF model ${model} exception:`, lastError);
+      console.log(`[Vikash AI Fallback] Pollinations ${cand.label} timed out or failed:`, err?.name || err?.message);
     }
   }
 
+  // Smart Direct-URL Fallback: If server-side fetch exceeded 7.5s, let the browser load the HD FLUX image directly without Netlify timing out
   return {
-    ok: false,
+    ok: true,
     mode: 'ai',
+    imageUrl: legacyPollinationsUrl,
+    title: refinedPrompt.slice(0, 80),
     promptUsed: refinedPrompt,
-    error: 'इमेज जनरेट करने में थोड़ा समय या सर्वर व्यस्तता आ गई। कृपया एक बार फिर कोशिश करें।',
-    debugError: lastError
+    modelUsed: 'FLUX HD'
   };
 }
 
@@ -447,19 +448,20 @@ export default async (req) => {
     return jsonResponse(200, { ok: true, urls });
   }
 
-  // Action 3: Dual Image Engine (Web Search vs. Hugging Face HD AI Generation)
+  // Action 3: Dual Image Engine (Web Search vs. Free Pollinations FLUX HD Generation)
   const prompt = String(body.prompt || '').trim();
   const mode = body.mode === 'search' ? 'search' : 'generate';
+  const history = Array.isArray(body.history) ? body.history : [];
 
   if (!prompt) {
     return jsonResponse(400, { ok: false, error: 'Empty image prompt' });
   }
 
   if (mode === 'search') {
-    const webResult = await searchWebImage(prompt);
+    const webResult = await searchWebImage(prompt, history);
     return jsonResponse(200, webResult);
   }
 
-  const aiResult = await generateAIImageWithHuggingFace(prompt);
+  const aiResult = await generateAIImage(prompt, history);
   return jsonResponse(200, aiResult);
 };

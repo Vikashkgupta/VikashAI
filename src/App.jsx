@@ -1,7 +1,7 @@
 // File: src/App.jsx
 // Vikash AI — Complete Main Frontend Application
 // Includes: SSE Streaming Chat, Multi-Voice TTS, Hands-Free Live Call, Prompt Copy/Edit Menu,
-// Multi-Image Upload (up to 10), Drag & Drop, Dual Image Engine + Mini-Game Loader, Recall & Admin Dashboard
+// Multi-Image Upload (up to 10), Drag & Drop, Context-Aware Dual Image Engine + Mini-Game Loader, Recall & Admin Dashboard
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -157,7 +157,6 @@ export default function App() {
       }
     } catch {}
 
-    // Non-intrusive geolocation lookup only if permission is already granted
     (async () => {
       try {
         if (navigator.permissions?.query && navigator.geolocation) {
@@ -229,7 +228,6 @@ export default function App() {
         }
       } catch {}
 
-      // No saved session found -> load fresh welcome greeting
       try {
         const wRes = await fetch(API_ENDPOINTS.CHAT, {
           method: 'POST',
@@ -363,7 +361,6 @@ export default function App() {
     };
   }, [pendingImages.length]);
 
-  // Cleanup audio & speech on unmount
   useEffect(() => {
     return () => {
       stopSpeaking();
@@ -371,7 +368,6 @@ export default function App() {
     };
   }, []);
 
-  // Track scroll position to toggle "Jump to Bottom" button
   const handleChatScroll = () => {
     const el = chatScrollRef.current;
     if (!el) return;
@@ -379,7 +375,6 @@ export default function App() {
     setShowScrollBottomBtn(distanceFromBottom > 180);
   };
 
-  // Secret 10-tap on Avatar/Header to unlock Admin Dashboard
   const handleSecretLogoTap = () => {
     logoTapCountRef.current += 1;
     if (logoTapTimerRef.current) clearTimeout(logoTapTimerRef.current);
@@ -393,7 +388,6 @@ export default function App() {
     }, 2500);
   };
 
-  // Track external link clicks silently via Admin endpoint
   const trackLinkClick = (label, url) => {
     try {
       fetch(API_ENDPOINTS.ADMIN, {
@@ -409,7 +403,6 @@ export default function App() {
     } catch {}
   };
 
-  // Copy text helper
   const handleCopyMessage = async (msgId, text) => {
     try {
       await navigator.clipboard.writeText(String(text || ''));
@@ -553,7 +546,6 @@ export default function App() {
       }
     });
 
-  // Fetch & play a single TTS chunk (with caching)
   const fetchAudioChunkBlobUrl = async (chunkText, voiceKey, isLiveCall = false) => {
     const cacheKey = `${voiceKey}::${chunkText}`;
     if (audioCacheRef.current.has(cacheKey)) {
@@ -665,7 +657,6 @@ export default function App() {
     }
   };
 
-  // Standard Mic Dictation into Input Box
   const handleToggleVoiceInput = () => {
     if (isListening) {
       try {
@@ -832,7 +823,6 @@ export default function App() {
     setIsLiveMuted(false);
     setLiveCallPhase('listening');
 
-    // Warm TTS function & request Screen Wake Lock (best-effort)
     fetch(`${API_ENDPOINTS.TTS}?ping=1`).catch(() => {});
     try {
       if (navigator.wakeLock?.request) {
@@ -878,7 +868,6 @@ export default function App() {
 
   const handleLiveOrbTap = () => {
     if (liveCallPhase === 'speaking' || liveCallPhase === 'thinking') {
-      // Interrupt AI immediately and listen again
       stopSpeaking();
       if (abortControllerRef.current) {
         try {
@@ -958,6 +947,11 @@ export default function App() {
     const trimmed = String(promptText || '').trim();
     if (!trimmed || isBusy) return { ok: false };
 
+    const recentHistory = (messagesRef.current || [])
+      .filter((m) => !m.isError && m.text)
+      .slice(-4)
+      .map((m) => ({ role: m.sender === 'user' ? 'user' : 'model', text: m.text }));
+
     scrollToBottom();
     if (!skipUserBubble) {
       setMessages((prev) => [...prev, { id: 'u-' + Date.now(), sender: 'user', text: trimmed }]);
@@ -986,7 +980,7 @@ export default function App() {
       const res = await fetch(API_ENDPOINTS.IMAGE_ENGINE, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: trimmed, mode })
+        body: JSON.stringify({ prompt: trimmed, mode, history: recentHistory })
       });
       const data = await res.json();
 
@@ -1023,10 +1017,10 @@ export default function App() {
         (async () => {
           try {
             const clientDevice = await getDeviceContext(cachedGeoStr);
-            const lowResThumb =
-              data.mode === 'ai'
-                ? await createLowResArchiveThumbFromDataUrl(data.imageUrl, 480, 0.52)
-                : '';
+            const isDataUrl = data.imageUrl.startsWith('data:image/');
+            const lowResThumb = isDataUrl
+              ? await createLowResArchiveThumbFromDataUrl(data.imageUrl, 480, 0.52)
+              : '';
 
             await fetch(API_ENDPOINTS.IMAGE_ENGINE, {
               method: 'POST',
@@ -1035,7 +1029,7 @@ export default function App() {
                 action: 'archive_thumb',
                 folder: data.mode === 'ai' ? 'ai-generated' : 'web-images',
                 thumbBase64: lowResThumb || undefined,
-                directUrl: data.mode === 'web' ? data.imageUrl : undefined,
+                directUrl: !isDataUrl ? data.imageUrl : undefined,
                 logTurn: true,
                 sessionId,
                 visitorName,
@@ -1153,7 +1147,6 @@ export default function App() {
       return { ok: false };
     }
 
-    // 1. Recall previously generated image (e.g. after refresh)
     if (
       attachedImgs.length === 0 &&
       !options.isLiveCall &&
@@ -1163,7 +1156,6 @@ export default function App() {
       return handleRecallPreviousImage(trimmed);
     }
 
-    // 2. Route text-only image requests to Dual Image Engine (Web Fetch vs Hugging Face HD AI)
     if (attachedImgs.length === 0 && !options.isLiveCall && !isRetry) {
       const detectedImageMode = detectImageIntent(trimmed);
       if (detectedImageMode) {
