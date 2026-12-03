@@ -4,7 +4,7 @@
 // Multi-Image Upload (up to 10), Drag & Drop, Dual Image Engine + Mini-Game Loader, Recall & Admin Dashboard
 
 import React, { useState, useEffect, useRef } from 'react';
-import VIKASH_CUSTOM_KNOWLEDGE from './data/customKnowledge';
+import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
 import {
   API_ENDPOINTS,
   APP_CONFIG,
