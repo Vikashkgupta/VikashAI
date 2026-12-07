@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend + Resume Card Intent & Actions
+// Vikash AI — Personal Assistant Backend + Fixed [[ACTION:...]] Stream Filter
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -216,12 +216,13 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
   let pending = '';
   let emittedAnyText = false;
 
-  const ACTION_TAG_RX = /\[\[\s*ACTION\s*:\s*([A-Z_]+)(?:\s*:\s*([a-z0-9_-]+))?\s*\]\]/i;
-  const ACTION_TAG_GLOBAL_RX = /\[\[\s*ACTION\s*:\s*([A-Z_]+)(?:\s*:\s*([a-z0-9_-]+))?\s*\]\]/gi;
+  const ACTION_TAG_RX = /\[\[\s*ACTION\s*:\s*([A-Z_]+)(?:\s*:\s*([^\]]+?))?\s*\]\]/i;
+  const ACTION_TAG_GLOBAL_RX = /\[\[\s*ACTION\s*:\s*([A-Z_]+)(?:\s*:\s*([^\]]+?))?\s*\]\]/gi;
 
   const parseAndDispatch = (actionName, arg) => {
     const type = String(actionName || '').trim().toUpperCase();
-    const val = String(arg || '').trim().toLowerCase();
+    const rawArg = String(arg || '').trim();
+    const val = rawArg.toLowerCase();
 
     if (type === 'SET_VOICE' && VALID_VOICE_IDS.has(val)) {
       onAction({ action: 'set_voice', voiceId: val });
@@ -243,10 +244,15 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
       onAction({ action: 'download_last_image' });
     } else if (type === 'SHARE_APP') {
       onAction({ action: 'share_app' });
-    } else if (type === 'OPEN_RESUME') {
-      onAction({ action: 'open_resume' });
-    } else if (type === 'DOWNLOAD_RESUME') {
-      onAction({ action: 'download_resume' });
+    } else if (type === 'OPEN_PROFILE_POPUP') {
+      onAction({ action: 'open_profile_popup' });
+    } else if (type === 'UPDATE_VISITOR' && rawArg) {
+      const [newNamePart = '', newCityPart = ''] = rawArg.split('|');
+      const cleanName = newNamePart.trim().slice(0, 40);
+      const cleanCity = newCityPart.trim().slice(0, 50);
+      if (cleanName || cleanCity) {
+        onAction({ action: 'update_visitor', name: cleanName, city: cleanCity });
+      }
     } else if (type === 'OPEN_SOCIAL' && VALID_SOCIAL_TARGETS.has(val)) {
       const targetUrl = String(socialLinks?.[val] || '').trim();
       if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
@@ -287,12 +293,13 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         continue;
       }
 
+      // Check for an incomplete "[[ACTION:..." tag starting at the last "[["
       const doubleIdx = pending.lastIndexOf('[[');
       if (doubleIdx !== -1) {
         const tail = pending.slice(doubleIdx);
         const upperTail = tail.toUpperCase();
         const couldBeTag =
-          tail.length <= 52 &&
+          tail.length <= 95 &&
           ('[[ACTION:'.startsWith(upperTail) || upperTail.startsWith('[[ACTION:'));
         if (couldBeTag) {
           if (doubleIdx > 0) {
@@ -303,6 +310,7 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         }
       }
 
+      // Hold a trailing single "[" in case the next chunk starts with "[ACTION:..."
       if (pending.endsWith('[')) {
         if (pending.length > 1) {
           emitClean(pending.slice(0, -1));
@@ -344,13 +352,9 @@ function classifyUserIntent(message, chatMode = 'default') {
     );
 
   const isGeneralCareerAdvice =
-    /interview\s*tips|crack\s*karne|resume\s*(?:kaise|tips|format|template|banayein|banana)|roadmap|study\s*tips|exam\s*tips|how\s*to\s*prepare|taiyari/i.test(
+    /interview\s*tips|crack\s*karne|resume\s*kaise|roadmap|study\s*tips|exam\s*tips|how\s*to\s*prepare|taiyari/i.test(
       m
     ) && !/vikash|विकास|hire\s*vikash|contact\s*vikash/i.test(m);
-
-  const needsResume =
-    !isGeneralCareerAdvice &&
-    /(?:\bresume\b|\bcv\b|\bbiodata\b|रेज़्यूमे|रेज्यूमे|रेजुमे|बायोडाटा)/i.test(m);
 
   const isGeneralCodingQuestion =
     /python code|java code|javascript code|c\+\+ code|bug|bugs|debug|write code|code likho|program likho|error fix/i.test(
@@ -380,7 +384,6 @@ function classifyUserIntent(message, chatMode = 'default') {
     !isGeneralCodingQuestion &&
     !isGeneralCareerAdvice &&
     (chatMode === 'recruiter' ||
-      needsResume ||
       /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|certifications|सर्टिफिकेट|सर्टिफिकेट्स|प्रमाणपत्र|wadhwani|devtown|mecatredz|slog|techpile|vervebridge|e-village|anand classes|online shopping|kshirsagar|education & skills/i.test(
         m
       ) ||
@@ -395,7 +398,6 @@ function classifyUserIntent(message, chatMode = 'default') {
     ) ||
     (asksAboutVikash &&
       !needsAppContext &&
-      !needsResume &&
       /post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|comment|comments|कमेंट|कमेंट्स/i.test(
         m
       ));
@@ -416,7 +418,6 @@ function classifyUserIntent(message, chatMode = 'default') {
     (!asksExternalUniversityOrSite &&
       !needsAppContext &&
       !isGeneralCareerAdvice &&
-      !needsResume &&
       /social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़|(?:(?:vikash|विकास|tumhara|aapka|apna|social|insta|github|linkedin|fb|facebook)\s*(?:ka|ke|ki)?\s*(?:link|links|लिंक))/i.test(
         m
       ));
@@ -434,7 +435,6 @@ function classifyUserIntent(message, chatMode = 'default') {
   const needsAboutBio =
     !isGreetingOrShort ||
     chatMode === 'recruiter' ||
-    needsResume ||
     needsGitHub ||
     needsLinkedIn ||
     /vikash|विकास|about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
@@ -443,13 +443,12 @@ function classifyUserIntent(message, chatMode = 'default') {
 
   const isPersonalLinkedInQuery =
     needsLinkedIn &&
-    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|wadhwani|devtown|mecatredz|vervebridge|vikash|विकास|mere|tumhare|aapke|skills|स्किल्स|resume|cv/i.test(
+    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|wadhwani|devtown|mecatredz|vervebridge|vikash|विकास|mere|tumhare|aapke|skills|स्किल्स/i.test(
       m
     );
 
   const needsGoogleSearch =
     !isGreetingOrShort &&
-    !needsResume &&
     !needsGitHub &&
     !needsInstagramStats &&
     !needsFacebookStats &&
@@ -463,7 +462,6 @@ function classifyUserIntent(message, chatMode = 'default') {
   return {
     isGreetingOrShort,
     needsAppContext,
-    needsResume,
     needsGitHub,
     needsLinkedIn,
     needsInstagramStats,
@@ -590,7 +588,7 @@ async function fetchGitHubData() {
               : '';
             const fallbackLive =
               r.name.toLowerCase() === 'vikashai'
-                ? 'https://vikashaiai.netlify.app'
+                ? 'https://askvikash.netlify.app'
                 : r.name.toLowerCase() === 'portfolio'
                 ? 'https://vikashkumargupta.netlify.app'
                 : '';
@@ -925,7 +923,7 @@ function formatLiveAppSnapshotForPrompt(appContext) {
   const parts = [];
 
   parts.push(
-    `Website URL: ${appContext.currentUrl || 'https://vikashaiai.netlify.app'} | Mode: ${appContext.chatMode || 'default'} | Theme: ${appContext.theme || 'Light (White background, Neutral-900 dark accent)'} | Profile/Avatar Photo Source: ${appContext.avatarUrl || 'GitHub profile avatar'} | Max Images Per Upload: ${appContext.maxAttachImages ?? 10}`
+    `Website URL: ${appContext.currentUrl || 'https://askvikash.netlify.app'} | Mode: ${appContext.chatMode || 'default'} | Theme: ${appContext.theme || 'Light (White background, Neutral-900 dark accent)'} | Profile/Avatar Photo Source: ${appContext.avatarUrl || 'Local /avatar.jpg'} | Max Images Per Upload: ${appContext.maxAttachImages ?? 10}`
   );
 
   if (Array.isArray(appContext.voices) && appContext.voices.length > 0) {
@@ -970,7 +968,7 @@ function getSocialLinks(ghData, igData, customKnowledge) {
   const facebookUrl = String(process.env.FACEBOOK_URL || extra.facebook || '').trim();
   const linkedinUrl = String(process.env.LINKEDIN_URL || extra.linkedin || '').trim();
   const portfolioUrl = String(process.env.PORTFOLIO_URL || extra.portfolio || '').trim();
-  const vikashAiUrl = String(extra.vikashAI || 'https://vikashaiai.netlify.app').trim();
+  const vikashAiUrl = String(extra.vikashAI || 'https://askvikash.netlify.app').trim();
   const linktreeUrl = String(process.env.LINKTREE_URL || extra.linktree || '').trim();
 
   const whatsappRaw = String(process.env.WHATSAPP_NUMBER || '919931890824').replace(/[^\d]/g, '');
@@ -1257,6 +1255,7 @@ function buildModularSystemPrompt({
   chatMode,
   isLiveCall,
   visitorName,
+  visitorCity,
   customKnowledge,
   liveSupabaseNotes,
   ghData,
@@ -1283,14 +1282,14 @@ The app intercepts and hides [[ACTION:...]] tags before showing or speaking your
 4) PHOTO / CAMERA PICKER:
    • [[ACTION:OPEN_UPLOAD]] — When user asks to upload/select a photo from gallery ("photo upload karni hai", "gallery kholo", "mere paas ek photo hai upload karo").
    • [[ACTION:OPEN_CAMERA]] — When user explicitly asks to open the camera ("camera kholo", "photo click karni hai", "notes scan karne hain").
-5) RESUME PDF ACTIONS:
-   • [[ACTION:OPEN_RESUME]] — When user explicitly asks to open/preview Vikash's resume ("Vikash ka resume kholo", "open resume", "preview CV").
-   • [[ACTION:DOWNLOAD_RESUME]] — When user explicitly asks to download Vikash's resume ("Vikash ka resume download kar do", "download CV").
-6) COPY / DOWNLOAD / SHARE:
+5) COPY / DOWNLOAD / SHARE:
    • [[ACTION:COPY_LAST]] — When user asks to copy your previous reply, email, or code ("yeh copy kar do", "pichla code copy karo", "copy last message").
    • [[ACTION:DOWNLOAD_LAST_IMAGE]] — When user asks to download the last generated/shown image ("yeh photo download kar do", "download last image").
    • [[ACTION:SHARE_APP]] — When user asks to share this website/app ("is app ka link share karo", "share Vikash AI").
-7) OPEN VERIFIED PROFILE: [[ACTION:OPEN_SOCIAL:<target>]] (allowed targets ONLY: github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree) — ONLY when user explicitly says "open / kholo" for Vikash's profile (e.g., "Vikash ka GitHub kholo" -> [[ACTION:OPEN_SOCIAL:github]]). Do NOT auto-open links when they only ask for info.
+6) OPEN VERIFIED PROFILE: [[ACTION:OPEN_SOCIAL:<target>]] (allowed targets ONLY: github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree) — ONLY when user explicitly says "open / kholo" for Vikash's profile (e.g., "Vikash ka GitHub kholo" -> [[ACTION:OPEN_SOCIAL:github]]). Do NOT auto-open links when they only ask for info.
+7) VISITOR NAME & CITY POPUP / MEMORY:
+   • [[ACTION:OPEN_PROFILE_POPUP]] — When user explicitly asks to open the name/city popup or says "mera naam save kar lo", "meri city save kar do", "naam wala popup kholo", "update my profile popup".
+   • [[ACTION:UPDATE_VISITOR:<NewName>|<NewCity>]] — When user directly tells you in chat to change/update or remember their name or city (e.g., "mera naam Aman se hata ke Rahul kar do" -> [[ACTION:UPDATE_VISITOR:Rahul|]], "meri city Barauni se Unnao kar do" -> [[ACTION:UPDATE_VISITOR:|Unnao]], "mera naam Priya hai aur main Patna se hoon" -> [[ACTION:UPDATE_VISITOR:Priya|Patna]]). Leave the unchanged field empty around "|".
 SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete chat sessions, or edit AI Memory — politely refuse if anyone asks.`,
     'LANGUAGE & SCRIPT RULE (CRITICAL): By DEFAULT, ALWAYS reply in natural, friendly, conversational **Hinglish (Hindi written in clean English/Roman letters, e.g., "Main 7 alag-alag voices mein baat kar sakta hoon! Upar right side mein voice button hai...")** so it feels modern, relatable, and easy to read on chat. ONLY switch to **pure English** if the user writes in pure English or asks for English. ONLY switch to **Devanagari Hindi script** if the user EXPLICITLY asks to write in pure Hindi / Shuddh Hindi / Devanagari (e.g., "shuddh hindi mein likho", "hindi script mein batao"). NEVER output Urdu, Arabic, or Bengali characters.',
     'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
@@ -1299,19 +1298,12 @@ SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete c
     `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
   ];
 
-  if (visitorName && visitorName !== 'Visitor') {
-    lines.push(`Visitor Name: ${visitorName} (address them naturally by name when appropriate).`);
-  }
-
-  if (chatMode === 'recruiter') {
+  if ((visitorName && visitorName !== 'Visitor') || visitorCity) {
+    const knownParts = [];
+    if (visitorName && visitorName !== 'Visitor') knownParts.push(`Name: ${visitorName}`);
+    if (visitorCity) knownParts.push(`City: ${visitorCity}`);
     lines.push(
-      "MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, LinkedIn certifications, and invite them to connect."
-    );
-  }
-
-  if (intent.needsResume) {
-    lines.push(
-      'VIKASH RESUME PDF: Vikash Kumar Gupta ka official updated Resume PDF isi app mein available hai! An interactive Resume Card with Preview and Download PDF buttons is automatically displayed right below your reply — give a crisp 2–3 line highlight of Vikash (B.Tech AIML, MERN Stack Developer, key projects) and invite the user to click Preview or Download PDF below.'
+      `SAVED VISITOR PROFILE (Known from earlier chat/popup): ${knownParts.join(' | ')}. Use their name naturally when helpful, and if they ever ask "kya tum mera naam ya city jaante ho?", confirm warmly that you saved it earlier!`
     );
   }
 
@@ -1818,7 +1810,7 @@ export default async (req) => {
       if (!sessionId) return jsonResponse(400, { success: false, error: 'Missing sessionId' });
 
       const res = await supabaseRequest(
-        `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=conversation,visitor_name`,
+        `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=conversation,visitor_name,city`,
         { method: 'GET' },
         4000
       );
@@ -1842,6 +1834,60 @@ export default async (req) => {
     if (body.action === 'mark_new_chat') {
       const result = await appendNewChatMarkerToSupabase(body.sessionId);
       return jsonResponse(200, { success: result.ok, ...result });
+    }
+
+    if (body.action === 'update_visitor') {
+      const sid = String(body.sessionId || '').trim();
+      if (!sid) return jsonResponse(400, { success: false, error: 'Missing sessionId' });
+      const cleanName = String(body.visitorName || '').trim().slice(0, 40);
+      const cleanCity = String(body.city || '').trim().slice(0, 50);
+      const nowIso = new Date().toISOString();
+
+      const existingRes = await supabaseRequest(
+        `personal_chat_sessions?session_id=eq.${encodeURIComponent(sid)}&select=session_id,visitor_name,city`,
+        { method: 'GET' },
+        4000
+      );
+      const existingRow =
+        existingRes.ok && Array.isArray(existingRes.data) && existingRes.data.length > 0
+          ? existingRes.data[0]
+          : null;
+
+      if (existingRow) {
+        const patchPayload = { last_active: nowIso };
+        if (cleanName && cleanName !== 'Visitor') patchPayload.visitor_name = cleanName;
+        if (cleanCity) patchPayload.city = cleanCity;
+
+        const patchRes = await supabaseRequest(
+          `personal_chat_sessions?session_id=eq.${encodeURIComponent(sid)}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify(patchPayload)
+          },
+          4000
+        );
+        return jsonResponse(200, { success: patchRes.ok });
+      }
+
+      const insertRes = await supabaseRequest(
+        'personal_chat_sessions',
+        {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            session_id: sid,
+            visitor_name: cleanName && cleanName !== 'Visitor' ? cleanName : 'Visitor',
+            city: cleanCity || '',
+            device_info: String(body.deviceInfo || ''),
+            message_count: 0,
+            conversation: [],
+            last_active: nowIso
+          })
+        },
+        4000
+      );
+      return jsonResponse(200, { success: insertRes.ok });
     }
 
     const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -1938,16 +1984,13 @@ export default async (req) => {
             emitStatus('Understanding your request...');
           }
 
-          if (intent.needsResume) {
-            emitStatus('Loading Vikash’s Resume PDF...');
-          }
           if (intent.needsAppContext) {
             emitStatus('Checking live app controls & voice options...');
           }
           if (intent.needsGitHub) {
             emitStatus('Fetching latest GitHub projects...');
           }
-          if (intent.needsLinkedIn && !intent.needsResume) {
+          if (intent.needsLinkedIn) {
             emitStatus('Reviewing verified profile & certificates...');
           }
           if (intent.needsInstagramStats) {
@@ -1972,6 +2015,9 @@ export default async (req) => {
           const detectedName = detectVisitorNameFromText(effectiveUserText);
           const effectiveVisitorName =
             detectedName || (body.visitorName && body.visitorName !== 'Visitor' ? body.visitorName : 'Visitor');
+          const effectiveVisitorCity = String(
+            body.visitorCity || body.clientDevice?.locationText || ''
+          ).trim();
 
           const systemInstruction = buildModularSystemPrompt({
             intent,
@@ -1979,13 +2025,17 @@ export default async (req) => {
             chatMode,
             isLiveCall,
             visitorName: effectiveVisitorName,
+            visitorCity: effectiveVisitorCity,
             customKnowledge: body.customKnowledge,
             liveSupabaseNotes,
             ghData,
             igData,
             fbData,
             socialLinks,
-            clientDevice: body.clientDevice,
+            clientDevice: {
+              ...(body.clientDevice || {}),
+              locationText: effectiveVisitorCity
+            },
             appContext: body.appContext || null,
             ist
           });
@@ -2001,7 +2051,6 @@ export default async (req) => {
             !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(effectiveUserText, socialLinks) : [];
           const recommendedProjects = !isLiveCall ? selectRelevantProjects(effectiveUserText, ghData, intent) : [];
           const showLeadCard = !isLiveCall && intent.needsHiringLead;
-          const showResumeCard = !isLiveCall && intent.needsResume;
 
           const quickFollowUps =
             chatMode === 'recruiter'
@@ -2075,7 +2124,6 @@ export default async (req) => {
                 actionButtons,
                 richPreviews,
                 showLeadCard,
-                showResumeCard,
                 whatsappNumber: socialLinks.whatsappNumber,
                 quickFollowUps
               });
@@ -2084,7 +2132,7 @@ export default async (req) => {
                 sessionId: body.sessionId,
                 visitorName: effectiveVisitorName,
                 deviceInfo: body.clientDevice?.platform || '',
-                city: body.clientDevice?.locationText || '',
+                city: effectiveVisitorCity,
                 userMsg: loggedUserText,
                 userImageUrls: archivedUserImageUrls,
                 botReply: fullReply,
@@ -2214,7 +2262,6 @@ export default async (req) => {
             actionButtons,
             richPreviews,
             showLeadCard,
-            showResumeCard,
             whatsappNumber: socialLinks.whatsappNumber,
             quickFollowUps
           });
@@ -2223,7 +2270,7 @@ export default async (req) => {
             sessionId: body.sessionId,
             visitorName: effectiveVisitorName,
             deviceInfo: body.clientDevice?.platform || '',
-            city: body.clientDevice?.locationText || '',
+            city: effectiveVisitorCity,
             userMsg: loggedUserText,
             userImageUrls: archivedUserImageUrls,
             botReply: fullReply,

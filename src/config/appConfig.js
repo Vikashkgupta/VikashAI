@@ -208,15 +208,35 @@ export function pickBalancedSuggestions(chatMode = 'default', previousChips = []
 }
 
 // Instant 0ms, crisp 1 to 1.5-line (max 2 lines on mobile) dynamic Hinglish greeting — zero double-flash
-export function getDynamicWelcomeGreeting(chatMode = 'default', prevGreeting = '') {
+export function getDynamicWelcomeGreeting(chatMode = 'default', prevGreeting = '', visitorName = '') {
+  const cleanName =
+    visitorName && visitorName !== 'Visitor' ? String(visitorName).trim().split(/\s+/)[0] : '';
+
   if (chatMode === 'recruiter') {
-    const recruiterLines = [
-      'Namaste! Vikash ke projects dekhein?',
-      'Hello! Vikash ke skills ya work janna hai?',
-      'Welcome! Vikash ka portfolio explore karein.'
-    ];
+    const recruiterLines = cleanName
+      ? [
+          `Hi ${cleanName}! Vikash ke projects dekhein?`,
+          `Hello ${cleanName}! Vikash ke skills ya work janna hai?`,
+          `Welcome ${cleanName}! Vikash ka portfolio explore karein.`
+        ]
+      : [
+          'Namaste! Vikash ke projects dekhein?',
+          'Hello! Vikash ke skills ya work janna hai?',
+          'Welcome! Vikash ka portfolio explore karein.'
+        ];
     const pool = recruiterLines.filter((l) => l !== prevGreeting);
     return pool[Math.floor(Math.random() * pool.length)] || recruiterLines[0];
+  }
+
+  if (cleanName) {
+    const personalizedLines = [
+      `Hi ${cleanName}, aaj main aapki kya madad karoon?`,
+      `Hello ${cleanName}! Aaj aap kya jaanna chahte hain?`,
+      `Hi ${cleanName}, boliye aaj kya help karoon?`,
+      `Hello ${cleanName}! Koi sawaal ya idea share karein?`
+    ];
+    const pool = personalizedLines.filter((l) => l !== prevGreeting);
+    return pool[Math.floor(Math.random() * pool.length)] || personalizedLines[0];
   }
 
   const hour = new Date().getHours();

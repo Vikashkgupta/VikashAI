@@ -90,14 +90,14 @@ export const VIKASH_CUSTOM_KNOWLEDGE = {
     'Mecatredz Software and Innovation, Lucknow में 45-दिवसीय ASP.NET with MVC ट्रेनिंग के दौरान "Best Performer Award" प्राप्त किया।',
     'SoftPro India, Lucknow में 45-दिवसीय Python with Django ट्रेनिंग पूरी की।',
     'KshirSagar Sweets & Bakers (Mairwa) — फुल-स्टैक ई-कॉमर्स वेब ऐप और Laddu AI (लाइव लोकेशन व कार्ट कंट्रोलर AI) बनाया।',
-    'Vikash AI (Live: https://vikashaiai.netlify.app) — GitHub, Instagram Graph API और कस्टम वॉइस से जुड़ा लाइव पर्सनल AI असिस्टेंट बनाया।',
+    'Vikash AI (Live: https://askvikash.netlify.app) — GitHub, Instagram Graph API और कस्टम वॉइस से जुड़ा लाइव पर्सनल AI असिस्टेंट बनाया।',
     'E-Village Web Application — ASP.NET MVC पर आधारित ग्रामीण डिजिटल सेवा वेब ऐप।',
     'Farmer–Merchant Integration Platform — Python और Django पर आधारित किसान-व्यापारी प्लेटफॉर्म।'
   ],
 
   // 6. प्रोफाइल और सोशल लिंक्स (Verified Contact Info)
   extraProfiles: {
-    vikashAI: 'https://vikashaiai.netlify.app',
+    vikashAI: 'https://askvikash.netlify.app',
     instagram: 'https://www.instagram.com/_vikashkgupta/',
     facebook: 'https://www.facebook.com/vikash.kumar.gupta.289183',
     portfolio: 'https://vikashkumargupta.netlify.app',
@@ -113,6 +113,6 @@ export const VIKASH_CUSTOM_KNOWLEDGE = {
   extraNotes: `
 विकास की शैक्षणिक पृष्ठभूमि स्पष्ट है: Nursery–5th (Girls Primary School, Mairwa Dham, 2015) -> 6th–10th (Sant Digambar Nath Higher Secondary School, Pachrukhiya Balua, Deoria, 2021 में 84.3%) -> 3-Year Diploma in CSE (Government Polytechnic Unnao, 2024 में 70%) -> B.Tech in AIML (Sagar Institute of Technology & Management / Sagar Group of Institutions, Barabanki, AKTU, 2025 – 2028 — Pursuing)। विकास ने 12वीं (Intermediate) नहीं की है, बल्कि 10वीं के बाद सीधे डिप्लोमा और फिर B.Tech किया है।
 डिप्लोमा के फर्स्ट ईयर के बाद उन्होंने SoftPro India, Lucknow से 45 दिन की Python with Django ट्रेनिंग की, और सेकंड ईयर के बाद Mecatredz Software and Innovation, Lucknow से 45 दिन की ASP.NET with MVC ट्रेनिंग की जिसमें उन्हें "Best Performer Award" मिला।
-संपर्क व सोशल मीडिया: Vikash AI (vikashaiai.netlify.app), LinkedIn (linkedin.com/in/vikash-kumargupta), Email (vikashkumargupta1000@gmail.com), Instagram (@_vikashkgupta), Facebook और GitHub।
+संपर्क व सोशल मीडिया: Vikash AI (askvikash.netlify.app), LinkedIn (linkedin.com/in/vikash-kumargupta), Email (vikashkumargupta1000@gmail.com), Instagram (@_vikashkgupta), Facebook और GitHub।
   `.trim()
 };

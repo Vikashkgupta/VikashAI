@@ -27,6 +27,7 @@ import FormattedMessage, {
 } from './components/FormattedMessage';
 import LiveCallOverlay from './components/LiveCallOverlay';
 import AdminModal from './components/AdminModal';
+import VisitorProfileModal from './components/VisitorProfileModal';
 import {
   MAX_ATTACH_IMAGES,
   ChatImageCard,
@@ -109,11 +110,28 @@ function extractBestCopyableSnippet(rawText) {
 export default function App() {
   const [sessionId] = useState(() => getOrCreateSessionId());
   const [chatMode] = useState(() => getDetectedChatMode());
-  const [visitorName, setVisitorName] = useState('Visitor');
+  const [visitorName, setVisitorName] = useState(() => {
+    try {
+      return localStorage.getItem('vikash_ai_visitor_name') || 'Visitor';
+    } catch {
+      return 'Visitor';
+    }
+  });
+  const [visitorCity, setVisitorCity] = useState(() => {
+    try {
+      return localStorage.getItem('vikash_ai_visitor_city') || '';
+    } catch {
+      return '';
+    }
+  });
   const [messages, setMessages] = useState([]);
-  const [welcomeGreeting, setWelcomeGreeting] = useState(() =>
-    getDynamicWelcomeGreeting(getDetectedChatMode())
-  );
+  const [welcomeGreeting, setWelcomeGreeting] = useState(() => {
+    let savedName = '';
+    try {
+      savedName = localStorage.getItem('vikash_ai_visitor_name') || '';
+    } catch {}
+    return getDynamicWelcomeGreeting(getDetectedChatMode(), '', savedName);
+  });
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [thinkingStatus, setThinkingStatus] = useState('');
@@ -138,6 +156,7 @@ export default function App() {
 
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [showResumeModal, setShowResumeModal] = useState(false);
+  const [showVisitorModal, setShowVisitorModal] = useState(false);
   const [cachedGeoStr, setCachedGeoStr] = useState('');
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [promptMenu, setPromptMenu] = useState(null);
@@ -153,6 +172,8 @@ export default function App() {
   const [liveInterimText, setLiveInterimText] = useState('');
 
   const messagesRef = useRef(messages);
+  const visitorNameRef = useRef(visitorName);
+  const visitorCityRef = useRef(visitorCity);
   const pendingImagesRef = useRef(pendingImages);
   const selectedVoiceRef = useRef(selectedVoice);
   const isSendingRef = useRef(false);
@@ -214,6 +235,24 @@ export default function App() {
   }, [messages]);
 
   useEffect(() => {
+    visitorNameRef.current = visitorName;
+    try {
+      if (visitorName && visitorName !== 'Visitor') {
+        localStorage.setItem('vikash_ai_visitor_name', visitorName);
+      }
+    } catch {}
+  }, [visitorName]);
+
+  useEffect(() => {
+    visitorCityRef.current = visitorCity;
+    try {
+      if (visitorCity) {
+        localStorage.setItem('vikash_ai_visitor_city', visitorCity);
+      }
+    } catch {}
+  }, [visitorCity]);
+
+  useEffect(() => {
     pendingImagesRef.current = pendingImages;
   }, [pendingImages]);
 
@@ -238,7 +277,7 @@ export default function App() {
     } catch {}
 
     return {
-      currentUrl: typeof window !== 'undefined' ? window.location.href : 'https://vikashaiai.netlify.app',
+      currentUrl: typeof window !== 'undefined' ? window.location.href : 'https://askvikash.netlify.app',
       chatMode,
       theme: 'Clean Light Theme (White background, light gray soft chips/bubbles, black/neutral-900 primary action buttons)',
       avatarUrl: APP_CONFIG.AVATAR_URL,
@@ -409,8 +448,15 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           const conv = data?.session?.conversation;
-          if (!cancelled && data?.session?.visitor_name) {
-            setVisitorName(data.session.visitor_name);
+          const serverName = String(data?.session?.visitor_name || '').trim();
+          const serverCity = String(data?.session?.city || '').trim();
+
+          if (!cancelled && serverName && serverName !== 'Visitor') {
+            setVisitorName(serverName);
+            setWelcomeGreeting((prev) => getDynamicWelcomeGreeting(chatMode, prev, serverName));
+          }
+          if (!cancelled && serverCity) {
+            setVisitorCity(serverCity);
           }
           if (!cancelled && Array.isArray(conv) && conv.length > 0) {
             let lastNewChatIdx = -1;
@@ -1070,7 +1116,7 @@ export default function App() {
 
   const handleShareApp = async () => {
     const shareUrl =
-      typeof window !== 'undefined' ? window.location.origin : 'https://vikashaiai.netlify.app';
+      typeof window !== 'undefined' ? window.location.origin : 'https://askvikash.netlify.app';
     const shareData = {
       title: 'Vikash AI — Personal Assistant',
       text: 'Check out Vikash AI — Personal AI Assistant with Multi-Voice, Live Call & Vision!',
@@ -1171,6 +1217,89 @@ export default function App() {
     showToast('Downloading image...');
   };
 
+  const syncVisitorProfileToBackend = async (nextName, nextCity) => {
+    try {
+      const clientDevice = await getDeviceContext(cachedGeoStr);
+      await fetch(API_ENDPOINTS.CHAT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_visitor',
+          sessionId,
+          visitorName: nextName || visitorNameRef.current || 'Visitor',
+          city: nextCity || visitorCityRef.current || '',
+          deviceInfo: clientDevice?.platform || ''
+        })
+      });
+    } catch {}
+  };
+
+  const handleSaveVisitorProfile = ({ name, city }) => {
+    const cleanName = String(name || '').trim();
+    const cleanCity = String(city || '').trim();
+    const effectiveName =
+      cleanName || (visitorNameRef.current !== 'Visitor' ? visitorNameRef.current : '');
+    const effectiveCity = cleanCity || visitorCityRef.current || '';
+
+    if (effectiveName) {
+      setVisitorName(effectiveName);
+      visitorNameRef.current = effectiveName;
+      setWelcomeGreeting((prev) => getDynamicWelcomeGreeting(chatMode, prev, effectiveName));
+    }
+    if (effectiveCity) {
+      setVisitorCity(effectiveCity);
+      visitorCityRef.current = effectiveCity;
+    }
+
+    try {
+      localStorage.setItem('vikash_ai_profile_prompt_ts', String(Date.now()));
+    } catch {}
+
+    setShowVisitorModal(false);
+    showToast(
+      effectiveName
+        ? `Nice to meet you, ${effectiveName}!`
+        : 'Details saved!'
+    );
+    syncVisitorProfileToBackend(effectiveName, effectiveCity);
+  };
+
+  const handleSkipVisitorProfile = () => {
+    try {
+      localStorage.setItem('vikash_ai_profile_prompt_ts', String(Date.now()));
+    } catch {}
+    setShowVisitorModal(false);
+  };
+
+  const maybePromptVisitorProfileAfterTurn = (updatedMessages) => {
+    if (liveCallActiveRef.current) return;
+    const hasSavedName = Boolean(
+      visitorNameRef.current && visitorNameRef.current !== 'Visitor'
+    );
+    const hasSavedCity = Boolean(visitorCityRef.current && visitorCityRef.current.trim());
+    if (hasSavedName && hasSavedCity) return;
+
+    const userTurnsCount = (Array.isArray(updatedMessages) ? updatedMessages : []).filter(
+      (m) => m.sender === 'user'
+    ).length;
+    if (userTurnsCount < 5) return;
+
+    try {
+      const lastPromptTs = Number(localStorage.getItem('vikash_ai_profile_prompt_ts') || '0');
+      const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+      if (lastPromptTs > 0 && Date.now() - lastPromptTs < TWENTY_FOUR_HOURS) {
+        return;
+      }
+      localStorage.setItem('vikash_ai_profile_prompt_ts', String(Date.now()));
+    } catch {}
+
+    setTimeout(() => {
+      if (!liveCallActiveRef.current) {
+        setShowVisitorModal(true);
+      }
+    }, 1400);
+  };
+
   const executeAIAction = (actionObj, currentBotMsgId = '') => {
     if (!actionObj || !actionObj.action) return;
 
@@ -1244,6 +1373,36 @@ export default function App() {
         pendingPostTurnActionRef.current = { action: 'download_resume' };
         break;
       }
+      case 'open_profile_popup': {
+        pendingPostTurnActionRef.current = { action: 'open_profile_popup' };
+        break;
+      }
+      case 'update_visitor': {
+        const nextName = String(actionObj.name || '').trim();
+        const nextCity = String(actionObj.city || '').trim();
+        const resolvedName =
+          nextName || (visitorNameRef.current !== 'Visitor' ? visitorNameRef.current : '');
+        const resolvedCity = nextCity || visitorCityRef.current || '';
+
+        if (nextName) {
+          setVisitorName(nextName);
+          visitorNameRef.current = nextName;
+          setWelcomeGreeting((prev) => getDynamicWelcomeGreeting(chatMode, prev, nextName));
+        }
+        if (nextCity) {
+          setVisitorCity(nextCity);
+          visitorCityRef.current = nextCity;
+        }
+        showToast(
+          nextName && nextCity
+            ? `Updated: ${nextName} (${nextCity})`
+            : nextName
+            ? `Name updated to ${nextName}`
+            : `City updated to ${nextCity}`
+        );
+        syncVisitorProfileToBackend(resolvedName, resolvedCity);
+        break;
+      }
       default:
         break;
     }
@@ -1274,6 +1433,9 @@ export default function App() {
       handleOpenResumePreview();
     } else if (pending.action === 'download_resume') {
       handleDownloadResume();
+    } else if (pending.action === 'open_profile_popup') {
+      if (liveCallActiveRef.current) stopLiveCall();
+      setTimeout(() => setShowVisitorModal(true), 220);
     }
   };
 
@@ -1916,7 +2078,9 @@ export default function App() {
     setPendingImages([]);
     setInput('');
     setThinkingStatus('');
-    setWelcomeGreeting((prev) => getDynamicWelcomeGreeting(chatMode, prev));
+    setWelcomeGreeting((prev) =>
+      getDynamicWelcomeGreeting(chatMode, prev, visitorNameRef.current)
+    );
     setWelcomeSuggestions((prev) => pickBalancedSuggestions(chatMode, prev));
     setMessages([]);
     showToast('New chat started');
@@ -2021,7 +2185,8 @@ export default function App() {
         signal: controller.signal,
         body: JSON.stringify({
           sessionId,
-          visitorName,
+          visitorName: visitorNameRef.current,
+          visitorCity: visitorCityRef.current || cachedGeoStr,
           chatMode,
           isLiveCall: Boolean(options.isLiveCall),
           prependNewChatMarker: shouldPrependNewChatMarker,
@@ -2032,7 +2197,10 @@ export default function App() {
               : undefined,
           userImageUrls: archiveRes?.urls || [],
           history: historyPayload,
-          clientDevice,
+          clientDevice: {
+            ...clientDevice,
+            locationText: visitorCityRef.current || clientDevice?.locationText || ''
+          },
           appContext: liveAppContext,
           customKnowledge: VIKASH_CUSTOM_KNOWLEDGE
         })
@@ -2121,27 +2289,35 @@ export default function App() {
 
       if (finalPayload?.detectedVisitorName && finalPayload.detectedVisitorName !== 'Visitor') {
         setVisitorName(finalPayload.detectedVisitorName);
+        visitorNameRef.current = finalPayload.detectedVisitorName;
+        setWelcomeGreeting((prev) =>
+          getDynamicWelcomeGreeting(chatMode, prev, finalPayload.detectedVisitorName)
+        );
       }
 
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === botMsgId
-            ? {
-                ...m,
-                text: finalText || 'Something went wrong, please try again.',
-                recommendedProjects: finalPayload?.recommendedProjects || [],
-                actionButtons: finalPayload?.actionButtons || [],
-                richPreviews: finalPayload?.richPreviews || [],
-                showLeadCard: Boolean(finalPayload?.showLeadCard),
-                showResumeCard: Boolean(finalPayload?.showResumeCard),
-                whatsappNumber: finalPayload?.whatsappNumber || APP_CONFIG.DEFAULT_WHATSAPP_NUMBER,
-                isError: isErr,
-                retryPrompt: isErr ? trimmed : '',
-                isStreaming: false
-              }
-            : m
-        )
+      const nextMessagesSnapshot = (messagesRef.current || []).map((m) =>
+        m.id === botMsgId
+          ? {
+              ...m,
+              text: finalText || 'Something went wrong, please try again.',
+              recommendedProjects: finalPayload?.recommendedProjects || [],
+              actionButtons: finalPayload?.actionButtons || [],
+              richPreviews: finalPayload?.richPreviews || [],
+              showLeadCard: Boolean(finalPayload?.showLeadCard),
+              showResumeCard: Boolean(finalPayload?.showResumeCard),
+              whatsappNumber: finalPayload?.whatsappNumber || APP_CONFIG.DEFAULT_WHATSAPP_NUMBER,
+              isError: isErr,
+              retryPrompt: isErr ? trimmed : '',
+              isStreaming: false
+            }
+          : m
       );
+
+      setMessages(nextMessagesSnapshot);
+
+      if (!isErr && !options.isLiveCall && !pendingPostTurnActionRef.current) {
+        maybePromptVisitorProfileAfterTurn(nextMessagesSnapshot);
+      }
 
       return { ok: !isErr };
     } catch (err) {
@@ -3163,6 +3339,15 @@ export default function App() {
         isOpen={showResumeModal}
         onClose={() => setShowResumeModal(false)}
         onDownload={handleDownloadResume}
+      />
+
+      <VisitorProfileModal
+        isOpen={showVisitorModal}
+        initialName={visitorName}
+        initialCity={visitorCity}
+        avatarError={avatarError}
+        onSave={handleSaveVisitorProfile}
+        onSkip={handleSkipVisitorProfile}
       />
 
       <AdminModal
