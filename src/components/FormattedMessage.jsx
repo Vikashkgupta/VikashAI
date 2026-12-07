@@ -102,7 +102,7 @@ function renderInlineMarkdown(line) {
           key={i}
           className="px-1.5 py-0.5 rounded-md bg-neutral-100 border border-neutral-200/80 text-[13px] font-mono text-neutral-800"
         >
-          {part.slice(1, -1)}
+          {renderLinkTokens(part.slice(1, -1), `c-${i}`)}
         </code>
       );
     }
