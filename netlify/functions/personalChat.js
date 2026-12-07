@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend + Hinglish Default + Dynamic UI Awareness + Safe Supabase History Save
+// Vikash AI — Personal Assistant Backend + Full Safe AI Action Suite (Voice, Call, New Chat, Upload/Camera, Copy, Download, Verified Socials, Share)
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -8,6 +8,31 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-admin-password',
   'Access-Control-Max-Age': '86400'
+};
+
+const VALID_VOICE_IDS = new Set(['vikash', 'female', 'modi', 'amitabh', 'osho', 'elon', 'trump']);
+const VALID_SOCIAL_TARGETS = new Set([
+  'github',
+  'instagram',
+  'linkedin',
+  'facebook',
+  'twitter',
+  'discord',
+  'portfolio',
+  'whatsapp',
+  'linktree'
+]);
+
+const SOCIAL_LABELS = {
+  github: 'GitHub',
+  instagram: 'Instagram',
+  linkedin: 'LinkedIn',
+  facebook: 'Facebook',
+  twitter: 'Twitter (X)',
+  discord: 'Discord',
+  portfolio: 'Portfolio',
+  whatsapp: 'WhatsApp',
+  linktree: 'Linktree'
 };
 
 let cachedWorkingModel = null;
@@ -186,6 +211,108 @@ async function getCandidateModels(apiKey) {
   return diversified;
 }
 
+// Cleanly intercepts all whitelisted [[ACTION:...]] tags from streaming/buffered output
+function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
+  let pending = '';
+  let emittedAnyText = false;
+
+  const parseAndDispatch = (actionName, arg) => {
+    const type = String(actionName || '').trim().toUpperCase();
+    const val = String(arg || '').trim().toLowerCase();
+
+    if (type === 'SET_VOICE' && VALID_VOICE_IDS.has(val)) {
+      onAction({ action: 'set_voice', voiceId: val });
+    } else if (type === 'END_CALL') {
+      onAction({ action: 'end_call' });
+    } else if (type === 'MUTE_CALL') {
+      onAction({ action: 'mute_call' });
+    } else if (type === 'START_LIVE_CALL') {
+      onAction({ action: 'start_live_call' });
+    } else if (type === 'NEW_CHAT') {
+      onAction({ action: 'new_chat' });
+    } else if (type === 'OPEN_UPLOAD') {
+      onAction({ action: 'open_upload' });
+    } else if (type === 'OPEN_CAMERA') {
+      onAction({ action: 'open_camera' });
+    } else if (type === 'COPY_LAST') {
+      onAction({ action: 'copy_last' });
+    } else if (type === 'DOWNLOAD_LAST_IMAGE') {
+      onAction({ action: 'download_last_image' });
+    } else if (type === 'SHARE_APP') {
+      onAction({ action: 'share_app' });
+    } else if (type === 'OPEN_SOCIAL' && VALID_SOCIAL_TARGETS.has(val)) {
+      const targetUrl = String(socialLinks?.[val] || '').trim();
+      if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+        onAction({
+          action: 'open_social',
+          target: val,
+          label: SOCIAL_LABELS[val] || val,
+          url: targetUrl
+        });
+      }
+    }
+  };
+
+  const emitClean = (str) => {
+    if (!str) return;
+    let out = str;
+    if (!emittedAnyText) {
+      out = out.replace(/^\s+/, '');
+    }
+    if (out) {
+      emittedAnyText = true;
+      onCleanText(out);
+    }
+  };
+
+  const push = (chunk) => {
+    if (!chunk) return;
+    pending += String(chunk);
+
+    while (pending.length > 0) {
+      const match = pending.match(/\[\[ACTION:([A-Z_]+)(?::([a-z0-9_-]+))?\]\]/i);
+      if (match && typeof match.index === 'number') {
+        if (match.index > 0) {
+          emitClean(pending.slice(0, match.index));
+        }
+        parseAndDispatch(match[1], match[2]);
+        pending = pending.slice(match.index + match[0].length);
+        continue;
+      }
+
+      const lastBracket = pending.lastIndexOf('[');
+      if (lastBracket !== -1) {
+        const tail = pending.slice(lastBracket);
+        const couldBeTag =
+          tail.length <= 46 &&
+          ('[[ACTION:'.startsWith(tail.toUpperCase()) || tail.toUpperCase().startsWith('[[ACTION:'));
+        if (couldBeTag) {
+          if (lastBracket > 0) {
+            emitClean(pending.slice(0, lastBracket));
+            pending = tail;
+          }
+          break;
+        }
+      }
+
+      emitClean(pending);
+      pending = '';
+    }
+  };
+
+  const flush = () => {
+    if (!pending) return;
+    const cleaned = pending.replace(/\[\[ACTION:([A-Z_]+)(?::([a-z0-9_-]+))?\]\]/gi, (_, a, b) => {
+      parseAndDispatch(a, b);
+      return '';
+    });
+    pending = '';
+    emitClean(cleaned);
+  };
+
+  return { push, flush };
+}
+
 function classifyUserIntent(message, chatMode = 'default') {
   const m = String(message || '').trim().toLowerCase();
 
@@ -199,6 +326,11 @@ function classifyUserIntent(message, chatMode = 'default') {
     /vikash|विकास|tumhara|tumhare|tumhari|aapka|aapke|aapki|unka|unke|unki|mera|mere|meri|apna|apne|his|your|my|portfolio|resume|cv/i.test(
       m
     );
+
+  const isGeneralCareerAdvice =
+    /interview\s*tips|crack\s*karne|resume\s*kaise|roadmap|study\s*tips|exam\s*tips|how\s*to\s*prepare|taiyari/i.test(
+      m
+    ) && !/vikash|विकास|hire\s*vikash|contact\s*vikash/i.test(m);
 
   const isGeneralCodingQuestion =
     /python code|java code|javascript code|c\+\+ code|bug|bugs|debug|write code|code likho|program likho|error fix/i.test(
@@ -217,14 +349,16 @@ function classifyUserIntent(message, chatMode = 'default') {
 
   const needsGitHub =
     !isGeneralCodingQuestion &&
+    !isGeneralCareerAdvice &&
     (chatMode === 'recruiter' ||
       asksAboutProjects ||
-      /github|repo|repository|latest commit|portfolio|resume|cv|kshirsagar|laddu ai|artspot|vikashai|vikashbot/i.test(
+      /github|repo|repository|latest commit|portfolio|kshirsagar|laddu ai|artspot|vikashai|vikashbot/i.test(
         m
       ));
 
   const needsLinkedIn =
     !isGeneralCodingQuestion &&
+    !isGeneralCareerAdvice &&
     (chatMode === 'recruiter' ||
       /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|certifications|सर्टिफिकेट|सर्टिफिकेट्स|प्रमाणपत्र|wadhwani|devtown|mecatredz|slog|techpile|vervebridge|e-village|anand classes|online shopping|kshirsagar|education & skills/i.test(
         m
@@ -259,15 +393,20 @@ function classifyUserIntent(message, chatMode = 'default') {
     needsLinkedIn ||
     (!asksExternalUniversityOrSite &&
       !needsAppContext &&
+      !isGeneralCareerAdvice &&
       /social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़|(?:(?:vikash|विकास|tumhara|aapka|apna|social|insta|github|linkedin|fb|facebook)\s*(?:ka|ke|ki)?\s*(?:link|links|लिंक))/i.test(
         m
       ));
 
-  const needsHiringLead =
-    chatMode === 'recruiter' ||
-    /hire|hiring|intern|internship|job|freelance|collab|collaboration|website banwani|app banwana|बात करनी|work together/i.test(
+  const explicitHireOrConnect =
+    /(?:hire\s+vikash|hire\s+him|hire\s+you|hiring\s+vikash|contact\s+vikash|connect\s+with\s+vikash|vikash\s+se\s+(?:contact|baat|milna|connect|sampark)|freelance\s+project|collab(?:oration)?|website\s+banwan[ia]|app\s+banwan[ia]|work\s+together|recruit(?:er|ing)?|kaise\s+contact\s+karein|whatsapp\s+par\s+message)/i.test(
       m
     );
+
+  const needsHiringLead =
+    !isGeneralCareerAdvice &&
+    (explicitHireOrConnect ||
+      (chatMode === 'recruiter' && /hire|connect|contact|collab|whatsapp|opportunity|role/i.test(m)));
 
   const needsAboutBio =
     !isGreetingOrShort ||
@@ -767,7 +906,7 @@ function formatLiveAppSnapshotForPrompt(appContext) {
     const voiceLines = appContext.voices
       .map(
         (v, idx) =>
-          `${idx + 1}. ${v.label} (${v.subtitle || v.id})${v.id === appContext.activeVoiceId ? ' [CURRENTLY SELECTED]' : ''}`
+          `${idx + 1}. ${v.label} (id: ${v.id} — ${v.subtitle || v.id})${v.id === appContext.activeVoiceId ? ' [CURRENTLY SELECTED]' : ''}`
       )
       .join('\n');
     parts.push(`AVAILABLE AI VOICES (${appContext.voices.length} Total):\n${voiceLines}`);
@@ -912,7 +1051,6 @@ async function fetchLiveCustomNotes() {
   return cachedCustomNotes || [];
 }
 
-// SAFE Supabase chat save: NEVER overwrites an existing session if GET fails or times out
 async function appendNewChatMarkerToSupabase(sessionId) {
   if (!sessionId) return { ok: false, reason: 'No sessionId' };
 
@@ -933,7 +1071,6 @@ async function appendNewChatMarkerToSupabase(sessionId) {
   const prevConv = Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
   if (prevConv.length === 0) return { ok: true, skipped: true };
 
-  // Avoid duplicate consecutive New Chat markers
   const lastEntry = prevConv[prevConv.length - 1];
   if (lastEntry?.type === 'new_chat' || lastEntry?.role === 'system') {
     return { ok: true, alreadyMarked: true };
@@ -983,7 +1120,6 @@ async function saveChatTurnToSupabase({
     existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
   }
 
-  // CRITICAL PROTECTION: If read failed/timed out, NEVER overwrite existing conversation!
   if (!existingRes.ok) {
     console.log('[Vikash AI SafeGuard] Supabase read failed -> skipping write to prevent overwriting history:', existingRes.error);
     return { logged: false, reason: existingRes.error || 'read_failed' };
@@ -1046,7 +1182,6 @@ async function saveChatTurnToSupabase({
     return { logged: true, sessionId, messageCount: nextCount };
   }
 
-  // Truly a brand-new session (existingRes.ok === true && existingRes.data.length === 0)
   const insertRes = await supabaseRequest(
     'personal_chat_sessions',
     {
@@ -1109,7 +1244,26 @@ function buildModularSystemPrompt({
   const lines = [
     'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant with built-in HD Image Generation (FLUX.1), Web Image Search, Vision Analysis, and Multi-Voice Audio, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
     'STRICT IDENTITY & CAPABILITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Always refer to Vikash in the THIRD PERSON ("Vikash", "unke", "unhone"). IMPORTANT: You DO have a built-in HD Image Generation engine right inside this app — NEVER tell the user "I cannot generate images" or recommend external paid tools like Midjourney, DALL-E 3, or Leonardo.ai. If a user critiques a generated image, acknowledge it warmly and invite them to ask to regenerate a more realistic photo right here.',
-    'LANGUAGE & SCRIPT RULE (CRITICAL): By DEFAULT, ALWAYS reply in natural, friendly, conversational **Hinglish (Hindi written in clean English/Roman letters, e.g., "Main 7 alag-alag voices mein baat kar sakta hoon! Upar right side mein Sound button hai...")** so it feels modern, relatable, and easy to read on chat. ONLY switch to **pure English** if the user writes in pure English or asks for English. ONLY switch to **Devanagari Hindi script** if the user EXPLICITLY asks to write in pure Hindi / Shuddh Hindi / Devanagari (e.g., "shuddh hindi mein likho", "hindi script mein batao"). NEVER output Urdu, Arabic, or Bengali characters.',
+    `APP CONTROL POWERS (LIVE COMMAND TAGS — ALWAYS FOLLOW WHEN USER EXPLICITLY REQUESTS AN ACTION):
+The app intercepts and hides [[ACTION:...]] tags before showing or speaking your message. Put the tag at the VERY START of your reply ONLY when the user clearly asks for that action:
+1) VOICE SWITCHING: [[ACTION:SET_VOICE:<id>]] (ids: vikash, female, modi, amitabh, osho, elon, trump)
+   • If user asks to change voice WITHOUT naming one, warmly ask which of the 7 voices they want (Vikash, Ananya, Narendra Modi, Amitabh Bachchan, Osho, Elon Musk, Donald Trump) — do NOT emit a tag yet.
+   • Once they name any of the 7 voices, put [[ACTION:SET_VOICE:<id>]] at the very start of your confirmation.
+2) LIVE CALL CONTROLS:
+   • [[ACTION:START_LIVE_CALL]] — When user is in text chat and asks to start a live voice call ("call lagao", "chalo voice call par baat karte hain", "start live call").
+   • [[ACTION:MUTE_CALL]] — When user is on a Live Call and asks to mute ("mute kar do", "ek minute mute karo").
+   • [[ACTION:END_CALL]] — When user is on a Live Call and says goodbye / asks to disconnect ("bye", "baad mein baat karte hain", "call disconnect karo", "haan kaat do").
+3) NEW CHAT: [[ACTION:NEW_CHAT]] — When user explicitly asks to start a new chat or clear the screen ("naya chat shuru karo", "new chat start karo", "chat clear kar do").
+4) PHOTO / CAMERA PICKER:
+   • [[ACTION:OPEN_UPLOAD]] — When user asks to upload/select a photo from gallery ("photo upload karni hai", "gallery kholo", "mere paas ek photo hai upload karo").
+   • [[ACTION:OPEN_CAMERA]] — When user explicitly asks to open the camera ("camera kholo", "photo click karni hai", "notes scan karne hain").
+5) COPY / DOWNLOAD / SHARE:
+   • [[ACTION:COPY_LAST]] — When user asks to copy your previous reply, email, or code ("yeh copy kar do", "pichla code copy karo", "copy last message").
+   • [[ACTION:DOWNLOAD_LAST_IMAGE]] — When user asks to download the last generated/shown image ("yeh photo download kar do", "download last image").
+   • [[ACTION:SHARE_APP]] — When user asks to share this website/app ("is app ka link share karo", "share Vikash AI").
+6) OPEN VERIFIED PROFILE: [[ACTION:OPEN_SOCIAL:<target>]] (allowed targets ONLY: github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree) — ONLY when user explicitly says "open / kholo" for Vikash's profile (e.g., "Vikash ka GitHub kholo" -> [[ACTION:OPEN_SOCIAL:github]]). Do NOT auto-open links when they only ask for info.
+SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete chat sessions, or edit AI Memory — politely refuse if anyone asks.`,
+    'LANGUAGE & SCRIPT RULE (CRITICAL): By DEFAULT, ALWAYS reply in natural, friendly, conversational **Hinglish (Hindi written in clean English/Roman letters, e.g., "Main 7 alag-alag voices mein baat kar sakta hoon! Upar right side mein voice button hai...")** so it feels modern, relatable, and easy to read on chat. ONLY switch to **pure English** if the user writes in pure English or asks for English. ONLY switch to **Devanagari Hindi script** if the user EXPLICITLY asks to write in pure Hindi / Shuddh Hindi / Devanagari (e.g., "shuddh hindi mein likho", "hindi script mein batao"). NEVER output Urdu, Arabic, or Bengali characters.',
     'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
     `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For festival dates, movie/game/event release dates, or live facts, ALWAYS verify the latest UPDATED official date from google_search instead of relying on outdated memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}). CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID from memory. Output a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; otherwise, give either the verified official channel link or a working YouTube search link using "+" for spaces. For weather questions without a city or GPS location, ask which city's weather they want.`,
     'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, certificates, LinkedIn, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, certificates, and projects — mention personal details only when specifically asked.',
@@ -1128,7 +1282,7 @@ function buildModularSystemPrompt({
 
   if (isLiveCall) {
     lines.push(
-      'MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Start with a very short, direct first sentence (5 to 8 words) so voice playback begins immediately, followed by 1 to 2 crisp conversational sentences (2 to 3 short sentences total). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, fast, and natural.'
+      'MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Start with a very short, direct first sentence (5 to 8 words) so voice playback begins immediately, followed by 1 to 2 crisp conversational sentences (2 to 3 short sentences total). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, fast, and natural. Remember: you have live [[ACTION:...]] powers!'
     );
   } else {
     lines.push(
@@ -1271,7 +1425,7 @@ function selectContextActionButtons(message, socialLinks) {
     btns.push({ label: 'Instagram', href: socialLinks.instagram, type: 'INSTAGRAM' });
   }
   if (
-    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|resume|cv|hire|intern/i.test(m) &&
+    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|hire\s+vikash/i.test(m) &&
     socialLinks.linkedin
   ) {
     btns.push({ label: 'LinkedIn', href: socialLinks.linkedin, type: 'LINKEDIN' });
@@ -1288,8 +1442,8 @@ function selectContextActionButtons(message, socialLinks) {
   if (/portfolio|वेबसाइट|website/i.test(m) && socialLinks.portfolio) {
     btns.push({ label: 'Portfolio Website', href: socialLinks.portfolio, type: 'PORTFOLIO' });
   }
-  if (/whatsapp|व्हाट्सएप|contact|संपर्क|बात|hire|freelance|collab/i.test(m) && socialLinks.whatsapp) {
-    btns.push({ label: 'WhatsApp par message karein', href: socialLinks.whatsapp, type: 'WHATSAPP' });
+  if (/whatsapp|व्हाट्सएप|contact|संपर्क|hire\s+vikash|freelance|collab/i.test(m) && socialLinks.whatsapp) {
+    btns.push({ label: 'Message on WhatsApp', href: socialLinks.whatsapp, type: 'WHATSAPP' });
   }
   if (/call|phone|number|मोबाइल|नंबर|फ़ोन/i.test(m) && socialLinks.phoneUrl) {
     btns.push({ label: `Call ${socialLinks.phone}`, href: socialLinks.phoneUrl, type: 'CALL' });
@@ -1825,6 +1979,18 @@ export default async (req) => {
             emitStatus('Preparing reply...');
           }
 
+          let fullReply = '';
+          const actionFilter = createActionTagStreamFilter(
+            (cleanChunk) => {
+              fullReply += cleanChunk;
+              sendEvent({ type: 'delta', text: cleanChunk });
+            },
+            (actionObj) => {
+              sendEvent({ type: 'action', ...actionObj });
+            },
+            socialLinks
+          );
+
           const sseResult = await openGeminiSSEStream(
             apiKey,
             systemInstruction,
@@ -1849,18 +2015,20 @@ export default async (req) => {
               hasImage
             );
             const gracefulText = !rescue.ok ? buildGracefulOfflineReply(effectiveUserText) : '';
-            const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
+            const finalRescueRaw = rescue.ok && rescue.text ? rescue.text : gracefulText;
 
-            if (finalRescueText) {
+            if (finalRescueRaw) {
               console.log(
                 `[Vikash AI Fallback] Chat served via ${rescue.ok ? `Buffered Rescue (${rescue.modelUsed})` : 'Offline Graceful Reply'}`
               );
-              const richPreviews = !isLiveCall ? buildRichPreviewsForReply(finalRescueText, igData, fbData) : [];
-              sendEvent({ type: 'delta', text: finalRescueText });
+              actionFilter.push(finalRescueRaw);
+              actionFilter.flush();
+
+              const richPreviews = !isLiveCall ? buildRichPreviewsForReply(fullReply, igData, fbData) : [];
               sendEvent({
                 type: 'done',
                 isError: false,
-                reply: finalRescueText,
+                reply: fullReply,
                 modelUsed: rescue.modelUsed || 'instant-fallback',
                 intentUsed: intent,
                 detectedVisitorName: effectiveVisitorName,
@@ -1879,7 +2047,7 @@ export default async (req) => {
                 city: body.clientDevice?.locationText || '',
                 userMsg: loggedUserText,
                 userImageUrls: archivedUserImageUrls,
-                botReply: finalRescueText,
+                botReply: fullReply,
                 prependNewChatMarker: Boolean(body.prependNewChatMarker)
               });
               controller.close();
@@ -1900,7 +2068,6 @@ export default async (req) => {
 
           emitStatus(intent.needsGoogleSearch && !hasImage ? 'Found results, finalizing reply...' : 'Finalizing reply...');
 
-          let fullReply = '';
           let buf = '';
           let lastFinishReason = '';
           const reader = sseResult.response.body.getReader();
@@ -1922,8 +2089,7 @@ export default async (req) => {
                   .map((p) => p.text)
                   .join('') || '';
               if (textPart) {
-                fullReply += textPart;
-                sendEvent({ type: 'delta', text: textPart });
+                actionFilter.push(textPart);
               }
             } catch {}
           };
@@ -1945,6 +2111,7 @@ export default async (req) => {
               processSseLine(line);
             }
           }
+          actionFilter.flush();
 
           if (!fullReply.trim()) {
             emitStatus('Double-checking your answer...');
@@ -1964,8 +2131,8 @@ export default async (req) => {
             );
             if (rescue.ok && rescue.text) {
               console.log(`[Vikash AI Fallback] Empty stream rescued by ${rescue.modelUsed}`);
-              fullReply = rescue.text;
-              sendEvent({ type: 'delta', text: fullReply });
+              actionFilter.push(rescue.text);
+              actionFilter.flush();
             } else {
               console.log('[Vikash AI Fallback] Filtered rescue failed -> retrying with full model pool');
               const rescueAny = await callGeminiBufferedRescue(
@@ -1977,8 +2144,8 @@ export default async (req) => {
               );
               if (rescueAny.ok && rescueAny.text) {
                 console.log(`[Vikash AI Fallback] Empty stream rescued by fallback pool (${rescueAny.modelUsed})`);
-                fullReply = rescueAny.text;
-                sendEvent({ type: 'delta', text: fullReply });
+                actionFilter.push(rescueAny.text);
+                actionFilter.flush();
               } else {
                 console.log('[Vikash AI Fallback] Empty stream rescue failed completely');
                 sendEvent({

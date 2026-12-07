@@ -1,5 +1,5 @@
 // File: src/App.jsx
-// Vikash AI — Multi-Voice Personas Icon, Smooth Slow-Motion Auto-Scroll, Instant 0ms Greeting & Unified Session Flow
+// Vikash AI — Full Safe AI Actions Suite + Live Call Auto-Nudge & Auto-Disconnect
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -28,6 +28,7 @@ import {
   ImageLightbox,
   compressImageFile,
   createLowResArchiveThumbFromDataUrl,
+  downloadImageAsset,
   detectImageIntent,
   detectImageEditOrTryOnIntent,
   detectRecallImageIntent
@@ -88,6 +89,16 @@ function ThinkingIndicator({ statusText = '' }) {
       )}
     </div>
   );
+}
+
+function extractBestCopyableSnippet(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return '';
+  const codeMatch = s.match(/```[a-zA-Z0-9_+#.-]*\n([\s\S]*?)```/);
+  if (codeMatch && codeMatch[1]?.trim()) return codeMatch[1].trim();
+  const copyBoxMatch = s.match(/:::copy[^\n]*\n([\s\S]*?)\n:::/i);
+  if (copyBoxMatch && copyBoxMatch[1]?.trim()) return copyBoxMatch[1].trim();
+  return s;
 }
 
 export default function App() {
@@ -179,6 +190,16 @@ export default function App() {
   const liveQueuePlayingRef = useRef(false);
   const wakeLockRef = useRef(null);
 
+  // Live Call Idle Auto-Nudge, Auto-Disconnect & AI Post-Turn Actions Refs
+  const liveIdleTimerRef = useRef(null);
+  const liveIdleStageRef = useRef(0);
+  const liveMuteAutoEndTimerRef = useRef(null);
+  const liveHiddenAutoEndTimerRef = useRef(null);
+  const pendingEndCallAfterSpeechRef = useRef(false);
+  const pendingEndCallReasonRef = useRef('');
+  const pendingMuteAfterSpeechRef = useRef(false);
+  const pendingPostTurnActionRef = useRef(null);
+
   const isBusy = isLoading || Boolean(streamingMsgId);
   const isFreshChat = messages.length === 0 && !isBusy;
 
@@ -220,8 +241,9 @@ export default function App() {
       voices: VOICE_OPTIONS.map((v) => ({ id: v.id, label: v.label, subtitle: v.subtitle })),
       uiControls,
       features: [
-        `Multi-Voice AI Audio (${VOICE_OPTIONS.length} selectable voices with Listen button under every reply)`,
-        'Hands-Free Live Voice Call Mode with animated Misty Orb & Tap-to-Interrupt',
+        `Multi-Voice AI Audio (${VOICE_OPTIONS.length} selectable voices — switchable directly by voice or chat command)`,
+        'Hands-Free Live Voice Call Mode with animated Misty Orb, Tap-to-Interrupt, Smart Idle Auto-Disconnect & Voice-Controlled Mute/Hangup',
+        'AI Action Powers: Start New Chat, Start Live Call, Open Gallery/Camera, Copy Last Reply/Code, Download Last Image, Open Verified Profiles, Share App',
         'Voice Typing (Speech-to-Text mic inside input bar)',
         `Multi-Image Vision & Doubt Solving (Upload up to ${MAX_ATTACH_IMAGES} photos via Upload, Camera, Ctrl+V Paste, or Drag & Drop)`,
         'Built-in HD Image Generation (FLUX.1) & Fast Web Image Search (Wikimedia / Wikipedia)',
@@ -267,7 +289,6 @@ export default function App() {
       return;
     }
 
-    // If a slow-motion glide loop is already running, it will automatically chase the latest scrollHeight
     if (smoothScrollRafRef.current) return;
 
     const step = () => {
@@ -290,7 +311,6 @@ export default function App() {
         return;
       }
 
-      // Gentle slow-motion easing (~8.5% of remaining distance per frame for silky smooth glide)
       const delta = diff > 0 ? Math.max(0.9, diff * 0.085) : Math.min(-0.9, diff * 0.085);
       isProgrammaticScrollRef.current = true;
       container.scrollTop += delta;
@@ -303,7 +323,6 @@ export default function App() {
     smoothScrollRafRef.current = requestAnimationFrame(step);
   };
 
-  // Automatically glide to the bottom as messages, thinking status, or live call layout updates
   useEffect(() => {
     if (messages.length === 0) return;
     if (autoScrollEnabledRef.current) {
@@ -311,7 +330,6 @@ export default function App() {
     }
   }, [messages, isLoading, thinkingStatus, isLiveCallActive, liveInterimText]);
 
-  // Also observe dynamic height growth (images, link previews, project cards loading asynchronously)
   useEffect(() => {
     const contentEl = chatContentRef.current;
     if (!contentEl || typeof ResizeObserver === 'undefined') return;
@@ -471,6 +489,31 @@ export default function App() {
       document.removeEventListener('keydown', handleEsc);
     };
   }, [promptMenu]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (!liveCallActiveRef.current) return;
+      if (document.hidden) {
+        if (liveHiddenAutoEndTimerRef.current) clearTimeout(liveHiddenAutoEndTimerRef.current);
+        liveHiddenAutoEndTimerRef.current = setTimeout(() => {
+          if (liveCallActiveRef.current && document.hidden) {
+            stopLiveCall('Call ended in background');
+          }
+        }, 15000);
+      } else if (liveHiddenAutoEndTimerRef.current) {
+        clearTimeout(liveHiddenAutoEndTimerRef.current);
+        liveHiddenAutoEndTimerRef.current = null;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (liveHiddenAutoEndTimerRef.current) {
+        clearTimeout(liveHiddenAutoEndTimerRef.current);
+        liveHiddenAutoEndTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleImageFilesPicked = async (fileList) => {
     setShowAttachMenu(false);
@@ -984,7 +1027,221 @@ export default function App() {
     }
   };
 
-  // ---------------- LIVE VOICE CALL ENGINE (DUPLICATE-FREE) ----------------
+  // ---------------- LIVE VOICE CALL ENGINE + SAFE AI ACTION EXECUTOR ----------------
+  const clearLiveIdleTimers = (resetStage = false) => {
+    if (liveIdleTimerRef.current) {
+      clearTimeout(liveIdleTimerRef.current);
+      liveIdleTimerRef.current = null;
+    }
+    if (resetStage) {
+      liveIdleStageRef.current = 0;
+    }
+  };
+
+  const clearLiveMuteAutoEndTimer = () => {
+    if (liveMuteAutoEndTimerRef.current) {
+      clearTimeout(liveMuteAutoEndTimerRef.current);
+      liveMuteAutoEndTimerRef.current = null;
+    }
+  };
+
+  const scheduleLiveIdleCheck = (stageOverride) => {
+    clearLiveIdleTimers(false);
+    if (typeof stageOverride === 'number') {
+      liveIdleStageRef.current = stageOverride;
+    }
+    if (
+      !liveCallActiveRef.current ||
+      liveMutedRef.current ||
+      isSendingRef.current ||
+      liveQueuePlayingRef.current ||
+      pendingEndCallAfterSpeechRef.current
+    ) {
+      return;
+    }
+
+    const stage = liveIdleStageRef.current;
+    if (stage >= 2) return;
+
+    const delayMs = stage === 0 ? 12000 : 15000;
+    liveIdleTimerRef.current = setTimeout(() => {
+      liveIdleTimerRef.current = null;
+      if (
+        !liveCallActiveRef.current ||
+        liveMutedRef.current ||
+        isSendingRef.current ||
+        liveQueuePlayingRef.current ||
+        liveDraftTranscriptRef.current.trim()
+      ) {
+        return;
+      }
+
+      if (liveIdleStageRef.current === 0) {
+        liveIdleStageRef.current = 1;
+        enqueueLiveSentence('Hello, main sun raha hoon — boliye kya help karoon?');
+      } else if (liveIdleStageRef.current === 1) {
+        liveIdleStageRef.current = 2;
+        pendingEndCallAfterSpeechRef.current = true;
+        pendingEndCallReasonRef.current = 'Call ended due to inactivity';
+        enqueueLiveSentence(
+          'Lagta hai aap busy hain — main abhi call disconnect kar raha hoon, zaroorat ho toh phir tap kar lena.'
+        );
+      }
+    }, delayMs);
+  };
+
+  const handleShareApp = async () => {
+    const shareUrl = typeof window !== 'undefined' ? window.location.origin : 'https://vikashaiai.netlify.app';
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'Vikash AI — Personal Assistant',
+          text: 'Check out Vikash AI — Personal AI Assistant by Vikash Kumar Gupta!',
+          url: shareUrl
+        });
+        return;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('App link copied to clipboard!');
+    } catch {
+      showToast(shareUrl);
+    }
+  };
+
+  const handleCopyPreviousReplyAction = async (currentBotMsgId) => {
+    const prevBots = (messagesRef.current || []).filter(
+      (m) => m.sender === 'bot' && m.id !== currentBotMsgId && !m.isError && m.text
+    );
+    if (prevBots.length === 0) {
+      showToast('No previous reply found to copy');
+      return;
+    }
+    const lastBot = prevBots[prevBots.length - 1];
+    const snippet = extractBestCopyableSnippet(lastBot.text);
+    try {
+      await navigator.clipboard.writeText(snippet);
+      showToast('Copied to clipboard!');
+    } catch {
+      showToast('Could not access clipboard');
+    }
+  };
+
+  const handleDownloadLastImageAction = () => {
+    const prevImages = (messagesRef.current || []).filter(
+      (m) => m.sender === 'bot' && m.imageCard?.imageUrl && !m.imageCard.error
+    );
+    if (prevImages.length === 0) {
+      showToast('No image found in this chat to download');
+      return;
+    }
+    const card = prevImages[prevImages.length - 1].imageCard;
+    const safeFilename = `${(card.originalPrompt || card.title || 'vikash-ai-hd')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 36) || 'vikash-ai-hd'}.png`;
+    downloadImageAsset(card.imageUrl, safeFilename);
+    showToast('Downloading image...');
+  };
+
+  const executeAIAction = (actionObj, currentBotMsgId = '') => {
+    if (!actionObj || !actionObj.action) return;
+
+    switch (actionObj.action) {
+      case 'set_voice': {
+        const targetVoice = VOICE_OPTIONS.find((v) => v.id === actionObj.voiceId);
+        if (targetVoice) {
+          selectedVoiceRef.current = targetVoice.id;
+          setSelectedVoice(targetVoice.id);
+          showToast(`Voice switched to ${targetVoice.label}`);
+        }
+        break;
+      }
+      case 'end_call': {
+        if (liveCallActiveRef.current) {
+          pendingEndCallAfterSpeechRef.current = true;
+          pendingEndCallReasonRef.current = 'Call disconnected';
+        }
+        break;
+      }
+      case 'mute_call': {
+        if (liveCallActiveRef.current && !liveMutedRef.current) {
+          pendingMuteAfterSpeechRef.current = true;
+        }
+        break;
+      }
+      case 'start_live_call': {
+        if (!liveCallActiveRef.current) {
+          pendingPostTurnActionRef.current = { action: 'start_live_call' };
+        }
+        break;
+      }
+      case 'new_chat': {
+        pendingPostTurnActionRef.current = { action: 'new_chat' };
+        break;
+      }
+      case 'open_upload': {
+        pendingPostTurnActionRef.current = { action: 'open_upload' };
+        break;
+      }
+      case 'open_camera': {
+        pendingPostTurnActionRef.current = { action: 'open_camera' };
+        break;
+      }
+      case 'copy_last': {
+        handleCopyPreviousReplyAction(currentBotMsgId);
+        break;
+      }
+      case 'download_last_image': {
+        handleDownloadLastImageAction();
+        break;
+      }
+      case 'open_social': {
+        const safeUrl = String(actionObj.url || '').trim();
+        if (safeUrl && /^https?:\/\//i.test(safeUrl)) {
+          trackLinkClick(`AI Open: ${actionObj.label || actionObj.target}`, safeUrl);
+          showToast(`Opening ${actionObj.label || 'profile'}...`);
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        }
+        break;
+      }
+      case 'share_app': {
+        pendingPostTurnActionRef.current = { action: 'share_app' };
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  const runPostTurnActionIfAny = () => {
+    const pending = pendingPostTurnActionRef.current;
+    if (!pending) return;
+    pendingPostTurnActionRef.current = null;
+
+    if (pending.action === 'start_live_call') {
+      if (!liveCallActiveRef.current) {
+        setTimeout(() => startLiveCall(), 250);
+      }
+    } else if (pending.action === 'new_chat') {
+      setTimeout(() => handleNewChat(), 950);
+    } else if (pending.action === 'open_upload') {
+      if (liveCallActiveRef.current) stopLiveCall();
+      showToast('Select photo to upload');
+      setTimeout(() => galleryInputRef.current?.click(), 180);
+    } else if (pending.action === 'open_camera') {
+      if (liveCallActiveRef.current) stopLiveCall();
+      showToast('Opening camera...');
+      setTimeout(() => cameraInputRef.current?.click(), 180);
+    } else if (pending.action === 'share_app') {
+      handleShareApp();
+    }
+  };
+
   const scheduleLiveRecognitionRestart = (delayMs = 280) => {
     if (liveRestartTimerRef.current) {
       clearTimeout(liveRestartTimerRef.current);
@@ -997,6 +1254,8 @@ export default function App() {
         !liveMutedRef.current &&
         !isSendingRef.current &&
         !liveQueuePlayingRef.current &&
+        !pendingEndCallAfterSpeechRef.current &&
+        !pendingMuteAfterSpeechRef.current &&
         liveAudioQueueRef.current.length === 0
       ) {
         startLiveRecognition();
@@ -1007,6 +1266,7 @@ export default function App() {
   const enqueueLiveSentence = (sentence) => {
     const cleaned = cleanTextForSpeech(sentence);
     if (!cleaned || !liveCallActiveRef.current) return;
+    clearLiveIdleTimers(false);
     const voiceKey = selectedVoiceRef.current;
     const promise = fetchAudioChunkBlobUrl(cleaned, voiceKey, true);
     liveAudioQueueRef.current.push({ text: cleaned, promise });
@@ -1016,6 +1276,7 @@ export default function App() {
   const drainLiveAudioQueue = async () => {
     if (liveQueuePlayingRef.current || !liveCallActiveRef.current) return;
     liveQueuePlayingRef.current = true;
+    clearLiveIdleTimers(false);
     stopLiveRecognition();
     setLiveCallPhase('speaking');
 
@@ -1032,10 +1293,32 @@ export default function App() {
     }
 
     liveQueuePlayingRef.current = false;
+
     if (liveCallActiveRef.current && !isSendingRef.current) {
+      if (pendingEndCallAfterSpeechRef.current) {
+        const reason = pendingEndCallReasonRef.current || 'Call ended';
+        stopLiveCall(reason);
+        return;
+      }
+
+      if (pendingMuteAfterSpeechRef.current) {
+        pendingMuteAfterSpeechRef.current = false;
+        if (!liveMutedRef.current) {
+          handleToggleLiveMute();
+          showToast('Mic muted');
+        }
+        return;
+      }
+
+      if (pendingPostTurnActionRef.current) {
+        runPostTurnActionIfAny();
+        return;
+      }
+
       setLiveCallPhase('listening');
       if (!liveMutedRef.current) {
         scheduleLiveRecognitionRestart(300);
+        scheduleLiveIdleCheck();
       }
     }
   };
@@ -1070,6 +1353,7 @@ export default function App() {
     const finalSpoken = String(rawTranscript || '').trim();
     liveDraftTranscriptRef.current = '';
     setLiveInterimText('');
+    clearLiveIdleTimers(true);
     stopLiveRecognition();
 
     if (!finalSpoken || !liveCallActiveRef.current || isSendingRef.current) return;
@@ -1081,6 +1365,7 @@ export default function App() {
       now - lastLiveSentRef.current.ts < 2800
     ) {
       scheduleLiveRecognitionRestart(250);
+      scheduleLiveIdleCheck(0);
       return;
     }
 
@@ -1094,7 +1379,9 @@ export default function App() {
       !liveCallActiveRef.current ||
       liveMutedRef.current ||
       isSendingRef.current ||
-      liveQueuePlayingRef.current
+      liveQueuePlayingRef.current ||
+      pendingEndCallAfterSpeechRef.current ||
+      pendingMuteAfterSpeechRef.current
     ) {
       return;
     }
@@ -1136,6 +1423,10 @@ export default function App() {
         const trimmed = fullText.trim();
         liveDraftTranscriptRef.current = trimmed;
         setLiveInterimText(trimmed);
+
+        if (trimmed) {
+          clearLiveIdleTimers(true);
+        }
 
         if (liveSilenceTimerRef.current) clearTimeout(liveSilenceTimerRef.current);
         if (trimmed) {
@@ -1179,6 +1470,11 @@ export default function App() {
   const startLiveCall = async () => {
     stopVoiceTyping();
     stopSpeaking();
+    clearLiveIdleTimers(true);
+    clearLiveMuteAutoEndTimer();
+    pendingEndCallAfterSpeechRef.current = false;
+    pendingEndCallReasonRef.current = '';
+    pendingMuteAfterSpeechRef.current = false;
     autoScrollEnabledRef.current = true;
     liveCallActiveRef.current = true;
     liveMutedRef.current = false;
@@ -1195,14 +1491,25 @@ export default function App() {
     } catch {}
 
     startLiveRecognition();
+    scheduleLiveIdleCheck(0);
     setTimeout(() => scrollToBottom(true, true), 100);
   };
 
-  const stopLiveCall = () => {
+  const stopLiveCall = (toastReason = '') => {
+    const wasActive = liveCallActiveRef.current;
     liveCallActiveRef.current = false;
     liveMutedRef.current = false;
     isSendingRef.current = false;
     liveDraftTranscriptRef.current = '';
+    pendingEndCallAfterSpeechRef.current = false;
+    pendingEndCallReasonRef.current = '';
+    pendingMuteAfterSpeechRef.current = false;
+    clearLiveIdleTimers(true);
+    clearLiveMuteAutoEndTimer();
+    if (liveHiddenAutoEndTimerRef.current) {
+      clearTimeout(liveHiddenAutoEndTimerRef.current);
+      liveHiddenAutoEndTimerRef.current = null;
+    }
     setIsLiveCallActive(false);
     setIsLiveMuted(false);
     setLiveInterimText('');
@@ -1219,6 +1526,9 @@ export default function App() {
       } catch {}
       wakeLockRef.current = null;
     }
+    if (wasActive && toastReason) {
+      showToast(toastReason, 3200);
+    }
   };
 
   const handleToggleLiveMute = () => {
@@ -1226,14 +1536,30 @@ export default function App() {
     liveMutedRef.current = nextMuted;
     setIsLiveMuted(nextMuted);
     if (nextMuted) {
+      clearLiveIdleTimers(true);
       stopLiveRecognition();
       setLiveInterimText('');
-    } else if (!liveQueuePlayingRef.current && !isSendingRef.current) {
-      startLiveRecognition();
+      clearLiveMuteAutoEndTimer();
+      liveMuteAutoEndTimerRef.current = setTimeout(() => {
+        if (liveCallActiveRef.current && liveMutedRef.current) {
+          stopLiveCall('Call ended due to inactivity');
+        }
+      }, 120000);
+    } else {
+      clearLiveMuteAutoEndTimer();
+      if (!liveQueuePlayingRef.current && !isSendingRef.current) {
+        startLiveRecognition();
+        scheduleLiveIdleCheck(0);
+      }
     }
   };
 
   const handleLiveOrbTap = () => {
+    clearLiveIdleTimers(true);
+    pendingEndCallAfterSpeechRef.current = false;
+    pendingEndCallReasonRef.current = '';
+    pendingMuteAfterSpeechRef.current = false;
+
     if (liveCallPhase === 'speaking' || liveCallPhase === 'thinking') {
       stopSpeaking();
       if (abortControllerRef.current) {
@@ -1248,9 +1574,12 @@ export default function App() {
       setStreamingMsgId(null);
       if (!liveMutedRef.current) {
         scheduleLiveRecognitionRestart(180);
+        scheduleLiveIdleCheck(0);
       }
     } else if (liveDraftTranscriptRef.current.trim()) {
       submitLiveTranscriptOnce(liveDraftTranscriptRef.current);
+    } else if (!liveMutedRef.current) {
+      scheduleLiveIdleCheck(0);
     }
   };
 
@@ -1517,6 +1846,7 @@ export default function App() {
       } catch {}
     }
     isSendingRef.current = false;
+    pendingPostTurnActionRef.current = null;
     setIsLoading(false);
     setThinkingStatus('');
     setStreamingMsgId(null);
@@ -1529,6 +1859,7 @@ export default function App() {
     stopSpeaking();
     stopLiveCall();
     isSendingRef.current = false;
+    pendingPostTurnActionRef.current = null;
 
     const hadPreviousMessages = (messagesRef.current || []).length > 0;
     if (hadPreviousMessages) {
@@ -1592,6 +1923,7 @@ export default function App() {
 
     isSendingRef.current = true;
     autoScrollEnabledRef.current = true;
+    pendingPostTurnActionRef.current = null;
     const shouldPrependNewChatMarker = pendingNewChatMarkerRef.current;
     pendingNewChatMarkerRef.current = false;
 
@@ -1701,7 +2033,9 @@ export default function App() {
 
       const handleSsePayload = (obj) => {
         if (!obj) return;
-        if (obj.type === 'status' && obj.text) {
+        if (obj.type === 'action') {
+          executeAIAction(obj, botMsgId);
+        } else if (obj.type === 'status' && obj.text) {
           setThinkingStatus(String(obj.text));
         } else if (obj.type === 'delta' && obj.text) {
           if (!accumulatedText) setThinkingStatus('');
@@ -1814,16 +2148,28 @@ export default function App() {
         abortControllerRef.current = null;
       }
 
-      if (
-        options.isLiveCall &&
-        liveCallActiveRef.current &&
-        !liveQueuePlayingRef.current &&
-        liveAudioQueueRef.current.length === 0
-      ) {
-        setLiveCallPhase('listening');
-        if (!liveMutedRef.current) {
-          scheduleLiveRecognitionRestart(300);
+      if (options.isLiveCall && liveCallActiveRef.current) {
+        if (!liveQueuePlayingRef.current && liveAudioQueueRef.current.length === 0) {
+          if (pendingEndCallAfterSpeechRef.current) {
+            stopLiveCall(pendingEndCallReasonRef.current || 'Call disconnected');
+          } else if (pendingMuteAfterSpeechRef.current) {
+            pendingMuteAfterSpeechRef.current = false;
+            if (!liveMutedRef.current) {
+              handleToggleLiveMute();
+              showToast('Mic muted');
+            }
+          } else if (pendingPostTurnActionRef.current) {
+            runPostTurnActionIfAny();
+          } else {
+            setLiveCallPhase('listening');
+            if (!liveMutedRef.current) {
+              scheduleLiveRecognitionRestart(300);
+              scheduleLiveIdleCheck(0);
+            }
+          }
         }
+      } else {
+        runPostTurnActionIfAny();
       }
     }
   };
@@ -2054,14 +2400,12 @@ export default function App() {
               )}
             </div>
 
-            {/* Instant 0ms, crisp 1 to 2-line greeting */}
             <div className="max-w-[300px] sm:max-w-md px-1">
               <h1 className="text-[17px] sm:text-xl font-semibold text-neutral-900 tracking-tight leading-snug line-clamp-2">
                 {welcomeGreeting}
               </h1>
             </div>
 
-            {/* Responsive 2x2 grid on Mobile, single clean centered row on Laptop/Desktop */}
             <div className="vk-chips-enter grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-2 w-full max-w-[330px] sm:max-w-2xl pt-1">
               {welcomeSuggestions.map((chip) => {
                 const label = typeof chip === 'string' ? chip : chip.label;
@@ -2380,7 +2724,7 @@ export default function App() {
             interimText={liveInterimText}
             onToggleMute={handleToggleLiveMute}
             onOrbTap={handleLiveOrbTap}
-            onEndCall={stopLiveCall}
+            onEndCall={() => stopLiveCall('Call ended')}
           />
 
           <input
