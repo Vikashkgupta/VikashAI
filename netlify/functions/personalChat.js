@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend + Full Safe AI Action Suite (Voice, Call, New Chat, Upload/Camera, Copy, Download, Verified Socials, Share)
+// Vikash AI — Personal Assistant Backend + Fixed [[ACTION:...]] Stream Filter
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -211,10 +211,13 @@ async function getCandidateModels(apiKey) {
   return diversified;
 }
 
-// Cleanly intercepts all whitelisted [[ACTION:...]] tags from streaming/buffered output
+// Cleanly intercepts all whitelisted [[ACTION:...]] tags even when split across SSE chunks
 function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
   let pending = '';
   let emittedAnyText = false;
+
+  const ACTION_TAG_RX = /\[\[\s*ACTION\s*:\s*([A-Z_]+)(?:\s*:\s*([a-z0-9_-]+))?\s*\]\]/i;
+  const ACTION_TAG_GLOBAL_RX = /\[\[\s*ACTION\s*:\s*([A-Z_]+)(?:\s*:\s*([a-z0-9_-]+))?\s*\]\]/gi;
 
   const parseAndDispatch = (actionName, arg) => {
     const type = String(actionName || '').trim().toUpperCase();
@@ -270,7 +273,7 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
     pending += String(chunk);
 
     while (pending.length > 0) {
-      const match = pending.match(/\[\[ACTION:([A-Z_]+)(?::([a-z0-9_-]+))?\]\]/i);
+      const match = pending.match(ACTION_TAG_RX);
       if (match && typeof match.index === 'number') {
         if (match.index > 0) {
           emitClean(pending.slice(0, match.index));
@@ -280,19 +283,30 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         continue;
       }
 
-      const lastBracket = pending.lastIndexOf('[');
-      if (lastBracket !== -1) {
-        const tail = pending.slice(lastBracket);
+      // Check for an incomplete "[[ACTION:..." tag starting at the last "[["
+      const doubleIdx = pending.lastIndexOf('[[');
+      if (doubleIdx !== -1) {
+        const tail = pending.slice(doubleIdx);
+        const upperTail = tail.toUpperCase();
         const couldBeTag =
-          tail.length <= 46 &&
-          ('[[ACTION:'.startsWith(tail.toUpperCase()) || tail.toUpperCase().startsWith('[[ACTION:'));
+          tail.length <= 52 &&
+          ('[[ACTION:'.startsWith(upperTail) || upperTail.startsWith('[[ACTION:'));
         if (couldBeTag) {
-          if (lastBracket > 0) {
-            emitClean(pending.slice(0, lastBracket));
+          if (doubleIdx > 0) {
+            emitClean(pending.slice(0, doubleIdx));
             pending = tail;
           }
           break;
         }
+      }
+
+      // Hold a trailing single "[" in case the next chunk starts with "[ACTION:..."
+      if (pending.endsWith('[')) {
+        if (pending.length > 1) {
+          emitClean(pending.slice(0, -1));
+          pending = '[';
+        }
+        break;
       }
 
       emitClean(pending);
@@ -302,7 +316,7 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
 
   const flush = () => {
     if (!pending) return;
-    const cleaned = pending.replace(/\[\[ACTION:([A-Z_]+)(?::([a-z0-9_-]+))?\]\]/gi, (_, a, b) => {
+    const cleaned = pending.replace(ACTION_TAG_GLOBAL_RX, (_, a, b) => {
       parseAndDispatch(a, b);
       return '';
     });
