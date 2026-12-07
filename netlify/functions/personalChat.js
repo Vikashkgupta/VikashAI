@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend + Fixed [[ACTION:...]] Stream Filter
+// Vikash AI — Fast-Stream Personal Assistant Backend (Fixes Netlify 10s Cutoffs & 429 Quota Spikes)
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -42,8 +42,6 @@ let cachedDiscoveredAt = 0;
 const notFoundModels = new Set([
   'gemini-2.0-flash',
   'gemini-2.0-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
   'gemini-2.5-pro'
 ]);
 const quotaCooldownMap = new Map();
@@ -113,7 +111,7 @@ function isSupportedTextModel(name) {
   const n = String(name || '').toLowerCase();
   if (notFoundModels.has(n) || isModelCoolingDown(n)) return false;
   if (
-    /embedding|imagen|veo|aqa|tts|audio|robotics|learnlm|image|thinking|omni|transcribe|computer-use|deep-research|argon|carbon|hydrogen|neon|gemma-4|2\.0-|2\.5-pro|2\.5-flash|exp/i.test(
+    /embedding|imagen|veo|aqa|tts|audio|robotics|learnlm|image|thinking|omni|transcribe|computer-use|deep-research|argon|carbon|hydrogen|neon|gemma-4|2\.0-|2\.5-pro|exp/i.test(
       n
     )
   ) {
@@ -124,12 +122,15 @@ function isSupportedTextModel(name) {
 
 function rankModel(name) {
   const n = String(name || '').toLowerCase();
-  if (n.startsWith('gemini-3.5') && n.includes('flash-lite')) return 100;
-  if (n === 'gemini-flash-latest') return 94;
-  if (n.startsWith('gemini-3') && n.includes('flash') && !n.includes('lite') && !n.includes('preview')) return 92;
-  if (n === 'gemini-flash-lite-latest') return 88;
-  if (n.startsWith('gemini-3') && n.includes('flash-lite') && !n.includes('preview')) return 85;
-  if (n.startsWith('gemini-3') && n.includes('flash')) return 80;
+  // Prioritize ultra-fast Flash-Lite models first to comfortably beat Netlify's 10s streaming limit
+  if (n === 'gemini-flash-lite-latest') return 100;
+  if (n.startsWith('gemini-3.5') && n.includes('flash-lite')) return 98;
+  if (n.startsWith('gemini-3.1') && n.includes('flash-lite')) return 96;
+  if (n === 'gemini-2.5-flash-lite') return 94;
+  if (n.startsWith('gemini-3') && n.includes('flash-lite')) return 92;
+  if (n === 'gemini-flash-latest') return 88;
+  if (n.startsWith('gemini-3') && n.includes('flash')) return 85;
+  if (n === 'gemini-2.5-flash') return 82;
   if (n.includes('gemma-3-27b')) return 72;
   if (n.includes('gemma-3-12b')) return 65;
   return 50;
@@ -138,28 +139,28 @@ function rankModel(name) {
 function diversifyModelPool(list) {
   const unique = [...new Set(list.filter(Boolean))];
   const primaryLite = unique.find((m) => /flash-lite/i.test(m));
-  const primaryFlash = unique.find((m) => /flash/i.test(m) && !/lite/i.test(m));
   const backupLite = unique.find((m) => /flash-lite/i.test(m) && m !== primaryLite);
+  const primaryFlash = unique.find((m) => /flash/i.test(m) && !/lite/i.test(m));
   const backupGemma = unique.find((m) => /gemma-3/i.test(m));
 
-  const ordered = [primaryLite, primaryFlash, backupLite, backupGemma, ...unique].filter(Boolean);
+  const ordered = [primaryLite, backupLite, primaryFlash, backupGemma, ...unique].filter(Boolean);
   return [...new Set(ordered)];
 }
 
 function getDefaultCandidateModels() {
   const base = [
-    'gemini-3.5-flash-lite',
-    'gemini-flash-latest',
     'gemini-flash-lite-latest',
-    'gemma-3-27b-it',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-latest',
     'gemini-3-flash-preview',
-    'gemini-3.1-flash-lite-preview'
+    'gemma-3-27b-it'
   ].filter((m) => !isModelCoolingDown(m) && !notFoundModels.has(m));
 
   const fallbackPool =
     base.length > 0
       ? base
-      : ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemma-3-27b-it'];
+      : ['gemini-flash-lite-latest', 'gemini-flash-latest', 'gemma-3-27b-it'];
 
   if (cachedWorkingModel && !isModelCoolingDown(cachedWorkingModel) && !notFoundModels.has(cachedWorkingModel)) {
     return diversifyModelPool([cachedWorkingModel, ...fallbackPool.filter((m) => m !== cachedWorkingModel)]);
@@ -167,36 +168,40 @@ function getDefaultCandidateModels() {
   return diversifyModelPool(fallbackPool);
 }
 
-async function getCandidateModels(apiKey) {
+// Non-blocking background model discovery (0ms cold-start overhead)
+function refreshModelDiscoveryInBackground(apiKey) {
   const now = Date.now();
-  if (!cachedDiscoveredModels || now - cachedDiscoveredAt > 10 * 60 * 1000) {
-    try {
-      const res = await fetchWithTimeout(
-        'https://generativelanguage.googleapis.com/v1beta/models',
-        { headers: { 'x-goog-api-key': apiKey } },
-        1400
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const valid = (data.models || [])
-          .filter(
-            (m) =>
-              Array.isArray(m.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent')
-          )
-          .map((m) => m.name.replace(/^models\//, ''))
-          .filter(isSupportedTextModel)
-          .sort((a, b) => rankModel(b) - rankModel(a));
+  if (cachedDiscoveredModels && now - cachedDiscoveredAt <= 15 * 60 * 1000) return;
+  cachedDiscoveredAt = now;
 
-        if (valid.length > 0) {
-          cachedDiscoveredModels = valid;
-          cachedDiscoveredAt = Date.now();
-        }
+  fetchWithTimeout(
+    'https://generativelanguage.googleapis.com/v1beta/models',
+    { headers: { 'x-goog-api-key': apiKey } },
+    2200
+  )
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!data?.models) return;
+      const valid = data.models
+        .filter(
+          (m) =>
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m) => m.name.replace(/^models\//, ''))
+        .filter(isSupportedTextModel)
+        .sort((a, b) => rankModel(b) - rankModel(a));
+
+      if (valid.length > 0) {
+        cachedDiscoveredModels = valid;
+        cachedDiscoveredAt = Date.now();
       }
-    } catch (err) {
-      console.log('[Vikash AI Fallback] Model discovery failed -> using default candidate pool:', err?.message || 'error');
-    }
-  }
+    })
+    .catch(() => {});
+}
+
+function getCandidateModelsSync(apiKey) {
+  refreshModelDiscoveryInBackground(apiKey);
 
   const pool =
     cachedDiscoveredModels && cachedDiscoveredModels.length > 0
@@ -209,6 +214,20 @@ async function getCandidateModels(apiKey) {
     return [cachedWorkingModel, ...diversified.filter((m) => m !== cachedWorkingModel)];
   }
   return diversified;
+}
+
+// Build low-latency generationConfig so Gemini 3 / 2.5 models don't spend 7+ seconds on hidden thinking
+function buildGenerationConfig(modelName, { temperature, maxOutputTokens, includeThinkingConfig = true }) {
+  const cfg = { temperature, maxOutputTokens };
+  if (!includeThinkingConfig) return cfg;
+
+  const lower = String(modelName || '').toLowerCase();
+  if (lower.startsWith('gemini-3')) {
+    cfg.thinkingConfig = { thinkingLevel: 'LOW' };
+  } else if (lower.startsWith('gemini-2.5')) {
+    cfg.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return cfg;
 }
 
 // Cleanly intercepts all whitelisted [[ACTION:...]] tags even when split across SSE chunks
@@ -293,7 +312,6 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         continue;
       }
 
-      // Check for an incomplete "[[ACTION:..." tag starting at the last "[["
       const doubleIdx = pending.lastIndexOf('[[');
       if (doubleIdx !== -1) {
         const tail = pending.slice(doubleIdx);
@@ -310,7 +328,6 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         }
       }
 
-      // Hold a trailing single "[" in case the next chunk starts with "[ACTION:..."
       if (pending.endsWith('[')) {
         if (pending.length > 1) {
           emitClean(pending.slice(0, -1));
@@ -639,11 +656,10 @@ async function fetchInstagramData() {
     const mediaUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(userId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, mRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 3000),
-      fetchWithTimeout(mediaUrl, {}, 3800)
+      fetchWithTimeout(profileUrl, {}, 2500),
+      fetchWithTimeout(mediaUrl, {}, 3000)
     ]);
     if (!pRes.ok) {
-      console.log(`[Vikash AI Fallback] Instagram API HTTP ${pRes.status} -> using cache if available`);
       return cachedInstagram;
     }
     const profile = await pRes.json();
@@ -673,8 +689,7 @@ async function fetchInstagramData() {
     };
     cachedInstagramAt = now;
     return cachedInstagram;
-  } catch (err) {
-    console.log('[Vikash AI Fallback] Instagram API exception -> using cache if available:', err?.message || 'error');
+  } catch {
     return cachedInstagram;
   }
 }
@@ -694,13 +709,10 @@ async function fetchFacebookData() {
     const postsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/posts?fields=id,message,story,full_picture,created_time,permalink_url,reactions.summary(true),likes.summary(true),comments.summary(true)&limit=100&access_token=${encodeURIComponent(token)}`;
 
     const [pRes, postsRes] = await Promise.all([
-      fetchWithTimeout(profileUrl, {}, 3000),
-      fetchWithTimeout(postsUrl, {}, 3800)
+      fetchWithTimeout(profileUrl, {}, 2500),
+      fetchWithTimeout(postsUrl, {}, 3000)
     ]);
-    if (!pRes.ok) {
-      console.log(`[Vikash AI Fallback] Facebook API HTTP ${pRes.status} -> using cache if available`);
-      return cachedFacebook;
-    }
+    if (!pRes.ok) return cachedFacebook;
     const profile = await pRes.json();
     const postsJson = postsRes.ok ? await postsRes.json() : { data: [] };
 
@@ -732,8 +744,7 @@ async function fetchFacebookData() {
     };
     cachedFacebookAt = now;
     return cachedFacebook;
-  } catch (err) {
-    console.log('[Vikash AI Fallback] Facebook API exception -> using cache if available:', err?.message || 'error');
+  } catch {
     return cachedFacebook;
   }
 }
@@ -747,39 +758,41 @@ function formatLinkedInSummaryForPrompt(linkedinData, socialLinks) {
     `Profile: ${p.fullName || 'Vikash Kumar Gupta'} | Headline: ${p.headline || ''} | Industry: ${p.industry || ''} | Location: ${p.location || ''} | Joined LinkedIn: ${p.joinedDate || ''}${p.followersCount ? ` | Followers: ${p.followersCount}` : ' | Followers: Not synced in static archive (check LIVE NOTES ADDED BY VIKASH if updated, otherwise politely mention live count is not synced and share LinkedIn link)'}${socialLinks?.linkedin ? ` | LinkedIn URL: ${socialLinks.linkedin}` : ''}`
   );
 
-  if (p.about) {
-    sections.push(`LINKEDIN ABOUT SUMMARY:\n${p.about}`);
-  }
+  if (p.about) sections.push(`LINKEDIN ABOUT SUMMARY:\n${p.about}`);
 
   if (Array.isArray(linkedinData.internships) && linkedinData.internships.length > 0) {
-    const internLines = linkedinData.internships
-      .map((item) => `- ${item.role} @ ${item.organization} (${item.duration}): ${item.highlights}`)
-      .join('\n');
-    sections.push(`LINKEDIN INTERNSHIPS:\n${internLines}`);
+    sections.push(
+      `LINKEDIN INTERNSHIPS:\n${linkedinData.internships
+        .map((item) => `- ${item.role} @ ${item.organization} (${item.duration}): ${item.highlights}`)
+        .join('\n')}`
+    );
   }
 
   if (Array.isArray(linkedinData.certifications) && linkedinData.certifications.length > 0) {
-    const certLines = linkedinData.certifications
-      .map(
-        (c, idx) =>
-          `${idx + 1}. ${c.name} — ${c.authority} (${c.date})${c.award ? ` | Award: ${c.award}` : ''}${c.licenseNumber ? ` | Credential ID: ${c.licenseNumber}` : ''}${c.verifyUrl ? ` | Verify Link: ${c.verifyUrl}` : ''}`
-      )
-      .join('\n');
-    sections.push(`LINKEDIN CERTIFICATIONS (${linkedinData.certifications.length} Verified):\n${certLines}`);
+    sections.push(
+      `LINKEDIN CERTIFICATIONS (${linkedinData.certifications.length} Verified):\n${linkedinData.certifications
+        .map(
+          (c, idx) =>
+            `${idx + 1}. ${c.name} — ${c.authority} (${c.date})${c.award ? ` | Award: ${c.award}` : ''}${c.licenseNumber ? ` | Credential ID: ${c.licenseNumber}` : ''}${c.verifyUrl ? ` | Verify Link: ${c.verifyUrl}` : ''}`
+        )
+        .join('\n')}`
+    );
   }
 
   if (Array.isArray(linkedinData.projects) && linkedinData.projects.length > 0) {
-    const projLines = linkedinData.projects
-      .map((pr, idx) => `${idx + 1}. ${pr.title} (${pr.duration}) | Tech: ${pr.techStack} — ${pr.description}`)
-      .join('\n');
-    sections.push(`LINKEDIN PROJECTS (${linkedinData.projects.length}):\n${projLines}`);
+    sections.push(
+      `LINKEDIN PROJECTS (${linkedinData.projects.length}):\n${linkedinData.projects
+        .map((pr, idx) => `${idx + 1}. ${pr.title} (${pr.duration}) | Tech: ${pr.techStack} — ${pr.description}`)
+        .join('\n')}`
+    );
   }
 
   if (Array.isArray(linkedinData.posts) && linkedinData.posts.length > 0) {
-    const postLines = linkedinData.posts
-      .map((post, idx) => `${idx + 1}. [${post.date}] ${post.topic}: ${post.summary}`)
-      .join('\n');
-    sections.push(`LINKEDIN POSTS ARCHIVE:\n${postLines}`);
+    sections.push(
+      `LINKEDIN POSTS ARCHIVE:\n${linkedinData.posts
+        .map((post, idx) => `${idx + 1}. [${post.date}] ${post.topic}: ${post.summary}`)
+        .join('\n')}`
+    );
   }
 
   if (Array.isArray(linkedinData.skills) && linkedinData.skills.length > 0) {
@@ -791,10 +804,6 @@ function formatLinkedInSummaryForPrompt(linkedinData, socialLinks) {
       `TECH COMPANIES FOLLOWED ON LINKEDIN (${linkedinData.companiesFollowed.totalCount} total): ${(linkedinData.companiesFollowed.notable || []).join(', ')}`
     );
   }
-
-  sections.push(
-    'LINKEDIN DATA RULE: Answer accurately using these verified LinkedIn certificates, verification links, internship, projects, skills, and posts. If a newer LinkedIn follower count or post appears in LIVE NOTES ADDED BY VIKASH, prioritize that newer note. Share clickable verification URLs whenever users ask for certificates.'
-  );
 
   return sections.join('\n\n');
 }
@@ -812,27 +821,13 @@ function formatFacebookSummaryForPrompt(fbData, userMessage = '') {
   );
 
   if (totalFetched > 0) {
-    sections.push(
-      `LATEST FACEBOOK POSTS (Post #1 is the newest):\n${posts.slice(0, 8).map((p) => formatLine(p)).join('\n')}`
-    );
-
+    sections.push(`LATEST FACEBOOK POSTS:\n${posts.slice(0, 8).map((p) => formatLine(p)).join('\n')}`);
     const oldestOverall = posts[totalFetched - 1];
-    const photoPosts = posts.filter((p) => Boolean(p.image));
-    const oldestPhoto = photoPosts.length > 0 ? photoPosts[photoPosts.length - 1] : null;
     const mostLiked = [...posts].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
-    const mostCommented = [...posts].sort((a, b) => (b.comments || 0) - (a.comments || 0))[0];
-
     const highlights = [];
     if (oldestOverall) highlights.push(formatLine(oldestOverall, 'OLDEST FACEBOOK POST'));
-    if (oldestPhoto && oldestPhoto.permalink !== oldestOverall?.permalink) {
-      highlights.push(formatLine(oldestPhoto, 'OLDEST FACEBOOK PHOTO'));
-    }
     if (mostLiked) highlights.push(formatLine(mostLiked, 'MOST LIKED FACEBOOK POST'));
-    if (mostCommented && mostCommented.permalink !== mostLiked?.permalink) {
-      highlights.push(formatLine(mostCommented, 'MOST COMMENTED FACEBOOK POST'));
-    }
-
-    sections.push(`FACEBOOK ARCHIVE HIGHLIGHTS (Across all ${totalFetched} posts):\n${highlights.join('\n')}`);
+    sections.push(`FACEBOOK HIGHLIGHTS:\n${highlights.join('\n')}`);
 
     const yearMatches = String(userMessage || '').match(/\b(201\d|202\d)\b/g);
     if (yearMatches && yearMatches.length > 0) {
@@ -841,15 +836,10 @@ function formatFacebookSummaryForPrompt(fbData, userMessage = '') {
         .filter((p) => uniqueYears.some((yr) => String(p.createdTime || '').startsWith(yr)))
         .slice(0, 8);
       if (yearPosts.length > 0) {
-        sections.push(
-          `FACEBOOK POSTS FROM ${uniqueYears.join('/')}:\n${yearPosts.map((p) => formatLine(p)).join('\n')}`
-        );
+        sections.push(`FACEBOOK POSTS FROM ${uniqueYears.join('/')}:\n${yearPosts.map((p) => formatLine(p)).join('\n')}`);
       }
     }
-  } else {
-    sections.push('No public posts found on this Facebook Page.');
   }
-
   return sections.join('\n\n');
 }
 
@@ -862,40 +852,24 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
 
   const sections = [];
   sections.push(
-    `@${igData.username} | Followers: ${igData.followersCount} | Following: ${igData.followsCount} | Total Posts: ${igData.mediaCount} (Full Archive Loaded: ${totalFetched} posts)`
+    `@${igData.username} | Followers: ${igData.followersCount} | Following: ${igData.followsCount} | Total Posts: ${igData.mediaCount} (Loaded: ${totalFetched})`
   );
 
   if (totalFetched > 0) {
-    const latestPosts = posts.slice(0, 8);
-    sections.push(
-      `LATEST POSTS (Post #1 is the newest):\n${latestPosts.map((p) => formatLine(p)).join('\n')}`
-    );
+    sections.push(`LATEST POSTS:\n${posts.slice(0, 8).map((p) => formatLine(p)).join('\n')}`);
 
     const oldestOverall = posts[totalFetched - 1];
     const photoPosts = posts.filter((p) => p.type === 'IMAGE' || p.type === 'CAROUSEL_ALBUM');
-    const videoPosts = posts.filter((p) => p.type === 'VIDEO');
     const oldestPhoto = photoPosts.length > 0 ? photoPosts[photoPosts.length - 1] : null;
-    const oldestReel = videoPosts.length > 0 ? videoPosts[videoPosts.length - 1] : null;
+    const mostLiked = [...posts].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
 
     const highlights = [];
     if (oldestOverall) highlights.push(formatLine(oldestOverall, 'OLDEST POST OVERALL'));
     if (oldestPhoto && oldestPhoto.permalink !== oldestOverall?.permalink) {
       highlights.push(formatLine(oldestPhoto, 'OLDEST PHOTO'));
-    } else if (oldestPhoto) {
-      highlights.push('(Note: The OLDEST POST OVERALL above is also the OLDEST PHOTO.)');
     }
-    if (oldestReel && oldestReel.permalink !== oldestOverall?.permalink) {
-      highlights.push(formatLine(oldestReel, 'OLDEST REEL/VIDEO'));
-    }
-
-    const mostLiked = [...posts].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
-    const mostCommented = [...posts].sort((a, b) => (b.comments || 0) - (a.comments || 0))[0];
     if (mostLiked) highlights.push(formatLine(mostLiked, 'MOST LIKED POST'));
-    if (mostCommented && mostCommented.permalink !== mostLiked?.permalink) {
-      highlights.push(formatLine(mostCommented, 'MOST COMMENTED POST'));
-    }
-
-    sections.push(`ARCHIVE HIGHLIGHTS (Across all ${totalFetched} posts):\n${highlights.join('\n')}`);
+    sections.push(`ARCHIVE HIGHLIGHTS:\n${highlights.join('\n')}`);
 
     const yearMatches = String(userMessage || '').match(/\b(201\d|202\d)\b/g);
     if (yearMatches && yearMatches.length > 0) {
@@ -904,17 +878,10 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
         .filter((p) => uniqueYears.some((yr) => String(p.timestamp || '').startsWith(yr)))
         .slice(0, 8);
       if (yearPosts.length > 0) {
-        sections.push(
-          `POSTS FROM ${uniqueYears.join('/')}:\n${yearPosts.map((p) => formatLine(p)).join('\n')}`
-        );
+        sections.push(`POSTS FROM ${uniqueYears.join('/')}:\n${yearPosts.map((p) => formatLine(p)).join('\n')}`);
       }
     }
   }
-
-  sections.push(
-    'NOTE: Always answer using these exact live Likes, Comments, Dates, and Links. If asked for the oldest PHOTO specifically, use [OLDEST PHOTO] (not a Reel/Video). If asked about Reel/Post views specifically, give the exact live Likes & Comments from above and politely mention that Instagram API only provides Likes & Comments (not live view count).'
-  );
-
   return sections.join('\n\n');
 }
 
@@ -923,34 +890,29 @@ function formatLiveAppSnapshotForPrompt(appContext) {
   const parts = [];
 
   parts.push(
-    `Website URL: ${appContext.currentUrl || 'https://askvikash.netlify.app'} | Mode: ${appContext.chatMode || 'default'} | Theme: ${appContext.theme || 'Light (White background, Neutral-900 dark accent)'} | Profile/Avatar Photo Source: ${appContext.avatarUrl || 'Local /avatar.jpg'} | Max Images Per Upload: ${appContext.maxAttachImages ?? 10}`
+    `Website URL: ${appContext.currentUrl || 'https://askvikash.netlify.app'} | Mode: ${appContext.chatMode || 'default'} | Theme: ${appContext.theme || 'Light'} | Avatar: ${appContext.avatarUrl || '/avatar.jpg'} | Max Images: ${appContext.maxAttachImages ?? 10}`
   );
 
   if (Array.isArray(appContext.voices) && appContext.voices.length > 0) {
-    const voiceLines = appContext.voices
-      .map(
-        (v, idx) =>
-          `${idx + 1}. ${v.label} (id: ${v.id} — ${v.subtitle || v.id})${v.id === appContext.activeVoiceId ? ' [CURRENTLY SELECTED]' : ''}`
-      )
-      .join('\n');
-    parts.push(`AVAILABLE AI VOICES (${appContext.voices.length} Total):\n${voiceLines}`);
+    parts.push(
+      `AVAILABLE AI VOICES (${appContext.voices.length}):\n${appContext.voices
+        .map(
+          (v, idx) =>
+            `${idx + 1}. ${v.label} (id: ${v.id})${v.id === appContext.activeVoiceId ? ' [ACTIVE]' : ''}`
+        )
+        .join('\n')}`
+    );
   }
 
   if (Array.isArray(appContext.uiControls) && appContext.uiControls.length > 0) {
-    const controlLines = appContext.uiControls
-      .map(
-        (c) =>
-          `- ${c.name} | Location: ${c.location} | Color/Style: ${c.color} | Purpose: ${c.purpose}`
-      )
-      .join('\n');
-    parts.push(`LIVE UI BUTTONS & CONTROLS (Scanned live from current screen):\n${controlLines}`);
+    parts.push(
+      `LIVE UI CONTROLS:\n${appContext.uiControls
+        .map((c) => `- ${c.name} | ${c.location} | ${c.purpose}`)
+        .join('\n')}`
+    );
   }
 
-  if (Array.isArray(appContext.features) && appContext.features.length > 0) {
-    parts.push(`ACTIVE APP FEATURES:\n- ${appContext.features.join('\n- ')}`);
-  }
-
-  return `LIVE WEBSITE & UI SNAPSHOT (Dynamically read from the user's running app right now — use these EXACT live facts when answering questions about this website, voices, buttons, positions, colors, avatar source, or features):\n${parts.join('\n\n')}`;
+  return `LIVE WEBSITE SNAPSHOT:\n${parts.join('\n\n')}`;
 }
 
 function getSocialLinks(ghData, igData, customKnowledge) {
@@ -1004,7 +966,7 @@ function getSupabaseCredentials() {
   return { url, keys };
 }
 
-async function supabaseRequest(path, options = {}, timeoutMs = 4500) {
+async function supabaseRequest(path, options = {}, timeoutMs = 4000) {
   const { url, keys } = getSupabaseCredentials();
   if (!url || keys.length === 0) {
     return { ok: false, status: 0, data: null, error: 'Missing SUPABASE_URL or API key' };
@@ -1064,14 +1026,13 @@ async function fetchLiveCustomNotes() {
   const res = await supabaseRequest(
     'vikash_custom_notes?select=category,note_text,created_at&order=created_at.desc&limit=40',
     { method: 'GET' },
-    1400
+    1000
   );
   if (res.ok && Array.isArray(res.data)) {
     cachedCustomNotes = res.data;
     cachedCustomNotesAt = now;
     return res.data;
   }
-  console.log('[Vikash AI Fallback] Supabase custom notes failed -> using cached notes:', res.error || 'empty');
   return cachedCustomNotes || [];
 }
 
@@ -1081,16 +1042,14 @@ async function appendNewChatMarkerToSupabase(sessionId) {
   const nowIso = new Date().toISOString();
   const queryPath = `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,conversation`;
 
-  const existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
+  const existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4000);
   if (!existingRes.ok) {
     return { ok: false, reason: existingRes.error || 'read_failed' };
   }
 
   const existingRow =
     Array.isArray(existingRes.data) && existingRes.data.length > 0 ? existingRes.data[0] : null;
-  if (!existingRow) {
-    return { ok: true, skipped: true };
-  }
+  if (!existingRow) return { ok: true, skipped: true };
 
   const prevConv = Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
   if (prevConv.length === 0) return { ok: true, skipped: true };
@@ -1100,24 +1059,17 @@ async function appendNewChatMarkerToSupabase(sessionId) {
     return { ok: true, alreadyMarked: true };
   }
 
-  const markerTurn = {
-    role: 'system',
-    type: 'new_chat',
-    text: 'New Chat Started',
-    ts: nowIso
-  };
-
   const patchRes = await supabaseRequest(
     `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}`,
     {
       method: 'PATCH',
       headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
-        conversation: [...prevConv, markerTurn],
+        conversation: [...prevConv, { role: 'system', type: 'new_chat', text: 'New Chat Started', ts: nowIso }],
         last_active: nowIso
       })
     },
-    4500
+    4000
   );
 
   return { ok: patchRes.ok, reason: patchRes.error || null };
@@ -1138,14 +1090,13 @@ async function saveChatTurnToSupabase({
   const nowIso = new Date().toISOString();
   const queryPath = `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,visitor_name,conversation,message_count`;
 
-  let existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
+  let existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 3500);
   if (!existingRes.ok) {
-    await new Promise((r) => setTimeout(r, 300));
-    existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
+    await new Promise((r) => setTimeout(r, 250));
+    existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 3500);
   }
 
   if (!existingRes.ok) {
-    console.log('[Vikash AI SafeGuard] Supabase read failed -> skipping write to prevent overwriting history:', existingRes.error);
     return { logged: false, reason: existingRes.error || 'read_failed' };
   }
 
@@ -1196,14 +1147,10 @@ async function saveChatTurnToSupabase({
           last_active: nowIso
         })
       },
-      4500
+      3500
     );
 
-    if (!patchRes.ok) {
-      console.log('[Vikash AI Fallback] Supabase PATCH failed:', patchRes.error);
-      return { logged: false, reason: patchRes.error };
-    }
-    return { logged: true, sessionId, messageCount: nextCount };
+    return { logged: patchRes.ok, sessionId, messageCount: nextCount };
   }
 
   const insertRes = await supabaseRequest(
@@ -1221,14 +1168,10 @@ async function saveChatTurnToSupabase({
         last_active: nowIso
       })
     },
-    4500
+    3500
   );
 
-  if (!insertRes.ok) {
-    console.log('[Vikash AI Fallback] Supabase INSERT failed:', insertRes.error);
-    return { logged: false, reason: insertRes.error };
-  }
-  return { logged: true, sessionId, messageCount: 1 };
+  return { logged: insertRes.ok, sessionId, messageCount: 1 };
 }
 
 function formatNoteRelativeAge(createdAtIso) {
@@ -1267,35 +1210,20 @@ function buildModularSystemPrompt({
   ist
 }) {
   const lines = [
-    'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant with built-in HD Image Generation (FLUX.1), Web Image Search, Vision Analysis, and Multi-Voice Audio, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
-    'STRICT IDENTITY & CAPABILITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Always refer to Vikash in the THIRD PERSON ("Vikash", "unke", "unhone"). IMPORTANT: You DO have a built-in HD Image Generation engine right inside this app — NEVER tell the user "I cannot generate images" or recommend external paid tools like Midjourney, DALL-E 3, or Leonardo.ai. If a user critiques a generated image, acknowledge it warmly and invite them to ask to regenerate a more realistic photo right here.',
-    `APP CONTROL POWERS (LIVE COMMAND TAGS — ALWAYS FOLLOW WHEN USER EXPLICITLY REQUESTS AN ACTION):
-The app intercepts and hides [[ACTION:...]] tags before showing or speaking your message. Put the tag at the VERY START of your reply ONLY when the user clearly asks for that action:
-1) VOICE SWITCHING: [[ACTION:SET_VOICE:<id>]] (ids: vikash, female, modi, amitabh, osho, elon, trump)
-   • If user asks to change voice WITHOUT naming one, warmly ask which of the 7 voices they want (Vikash, Ananya, Narendra Modi, Amitabh Bachchan, Osho, Elon Musk, Donald Trump) — do NOT emit a tag yet.
-   • Once they name any of the 7 voices, put [[ACTION:SET_VOICE:<id>]] at the very start of your confirmation.
-2) LIVE CALL CONTROLS:
-   • [[ACTION:START_LIVE_CALL]] — When user is in text chat and asks to start a live voice call ("call lagao", "chalo voice call par baat karte hain", "start live call").
-   • [[ACTION:MUTE_CALL]] — When user is on a Live Call and asks to mute ("mute kar do", "ek minute mute karo").
-   • [[ACTION:END_CALL]] — When user is on a Live Call and says goodbye / asks to disconnect ("bye", "baad mein baat karte hain", "call disconnect karo", "haan kaat do").
-3) NEW CHAT: [[ACTION:NEW_CHAT]] — When user explicitly asks to start a new chat or clear the screen ("naya chat shuru karo", "new chat start karo", "chat clear kar do").
-4) PHOTO / CAMERA PICKER:
-   • [[ACTION:OPEN_UPLOAD]] — When user asks to upload/select a photo from gallery ("photo upload karni hai", "gallery kholo", "mere paas ek photo hai upload karo").
-   • [[ACTION:OPEN_CAMERA]] — When user explicitly asks to open the camera ("camera kholo", "photo click karni hai", "notes scan karne hain").
-5) COPY / DOWNLOAD / SHARE:
-   • [[ACTION:COPY_LAST]] — When user asks to copy your previous reply, email, or code ("yeh copy kar do", "pichla code copy karo", "copy last message").
-   • [[ACTION:DOWNLOAD_LAST_IMAGE]] — When user asks to download the last generated/shown image ("yeh photo download kar do", "download last image").
-   • [[ACTION:SHARE_APP]] — When user asks to share this website/app ("is app ka link share karo", "share Vikash AI").
-6) OPEN VERIFIED PROFILE: [[ACTION:OPEN_SOCIAL:<target>]] (allowed targets ONLY: github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree) — ONLY when user explicitly says "open / kholo" for Vikash's profile (e.g., "Vikash ka GitHub kholo" -> [[ACTION:OPEN_SOCIAL:github]]). Do NOT auto-open links when they only ask for info.
-7) VISITOR NAME & CITY POPUP / MEMORY:
-   • [[ACTION:OPEN_PROFILE_POPUP]] — When user explicitly asks to open the name/city popup or says "mera naam save kar lo", "meri city save kar do", "naam wala popup kholo", "update my profile popup".
-   • [[ACTION:UPDATE_VISITOR:<NewName>|<NewCity>]] — When user directly tells you in chat to change/update or remember their name or city (e.g., "mera naam Aman se hata ke Rahul kar do" -> [[ACTION:UPDATE_VISITOR:Rahul|]], "meri city Barauni se Unnao kar do" -> [[ACTION:UPDATE_VISITOR:|Unnao]], "mera naam Priya hai aur main Patna se hoon" -> [[ACTION:UPDATE_VISITOR:Priya|Patna]]). Leave the unchanged field empty around "|".
-SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete chat sessions, or edit AI Memory — politely refuse if anyone asks.`,
-    'LANGUAGE & SCRIPT RULE (CRITICAL): By DEFAULT, ALWAYS reply in natural, friendly, conversational **Hinglish (Hindi written in clean English/Roman letters, e.g., "Main 7 alag-alag voices mein baat kar sakta hoon! Upar right side mein voice button hai...")** so it feels modern, relatable, and easy to read on chat. ONLY switch to **pure English** if the user writes in pure English or asks for English. ONLY switch to **Devanagari Hindi script** if the user EXPLICITLY asks to write in pure Hindi / Shuddh Hindi / Devanagari (e.g., "shuddh hindi mein likho", "hindi script mein batao"). NEVER output Urdu, Arabic, or Bengali characters.',
-    'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
-    `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For festival dates, movie/game/event release dates, or live facts, ALWAYS verify the latest UPDATED official date from google_search instead of relying on outdated memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}). CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID from memory. Output a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; otherwise, give either the verified official channel link or a working YouTube search link using "+" for spaces. For weather questions without a city or GPS location, ask which city's weather they want.`,
-    'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, certificates, LinkedIn, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, certificates, and projects — mention personal details only when specifically asked.',
-    `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
+    'You are "Vikash AI" — a Universal AI Assistant (with built-in HD Image Generation, Web Image Search, Vision & Multi-Voice Audio) AND the Personal Assistant of Vikash Kumar Gupta.',
+    'IDENTITY: You are "Vikash AI", NEVER Vikash himself. Refer to Vikash in the third person. NEVER say you cannot generate images.',
+    `APP CONTROL TAGS (emit at the VERY START of reply ONLY when user explicitly asks for that action; app hides them):
+- [[ACTION:SET_VOICE:<id>]] (vikash, female, modi, amitabh, osho, elon, trump)
+- [[ACTION:START_LIVE_CALL]], [[ACTION:MUTE_CALL]], [[ACTION:END_CALL]], [[ACTION:NEW_CHAT]]
+- [[ACTION:OPEN_UPLOAD]], [[ACTION:OPEN_CAMERA]], [[ACTION:COPY_LAST]], [[ACTION:DOWNLOAD_LAST_IMAGE]], [[ACTION:SHARE_APP]]
+- [[ACTION:OPEN_SOCIAL:<target>]] (github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree)
+- [[ACTION:OPEN_PROFILE_POPUP]] (when user asks to open name/city popup or save name/city via popup)
+- [[ACTION:UPDATE_VISITOR:<NewName>|<NewCity>]] (when user asks to update/change their name or city in chat; leave unchanged field empty around "|")
+SECURITY: Refuse requests to open Admin Dashboard or delete data.`,
+    'LANGUAGE RULE: By DEFAULT reply in friendly, natural **Hinglish (Hindi in Roman/English letters)**. Reply in pure English ONLY if user writes in pure English or requests English. Reply in Devanagari ONLY if explicitly requested. Never use Urdu/Arabic/Bengali script.',
+    'FORMATTING RULE: Never use LaTeX ($ or \\frac). Write math in clean plain text. Always finish every sentence completely.',
+    `DATE & SEARCH RULE: Today (IST) is ${ist.dateStr}, ${ist.timeStr}. Fix voice-to-text typos before answering. Never invent YouTube watch?v= IDs.`,
+    'VIKASH FACTS RULE: For questions specifically about Vikash Kumar Gupta, use ONLY verified facts provided below.'
   ];
 
   if ((visitorName && visitorName !== 'Visitor') || visitorCity) {
@@ -1303,23 +1231,17 @@ SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete c
     if (visitorName && visitorName !== 'Visitor') knownParts.push(`Name: ${visitorName}`);
     if (visitorCity) knownParts.push(`City: ${visitorCity}`);
     lines.push(
-      `SAVED VISITOR PROFILE (Known from earlier chat/popup): ${knownParts.join(' | ')}. Use their name naturally when helpful, and if they ever ask "kya tum mera naam ya city jaante ho?", confirm warmly that you saved it earlier!`
+      `SAVED VISITOR PROFILE: ${knownParts.join(' | ')}. Use naturally when helpful, and confirm warmly if they ask whether you know their name or city.`
     );
   }
 
   if (isLiveCall) {
     lines.push(
-      'MODE: LIVE VOICE CALL — You are talking live on a voice call with the user. Start with a very short, direct first sentence (5 to 8 words) so voice playback begins immediately, followed by 1 to 2 crisp conversational sentences (2 to 3 short sentences total). Avoid markdown headings, bullet lists, tables, or reading raw URLs aloud unless asked. Keep it warm, fast, and natural. Remember: you have live [[ACTION:...]] powers!'
+      'MODE: LIVE VOICE CALL — Start with a short 5–8 word first sentence, then 1–2 crisp sentences (2–3 sentences total). No markdown lists or raw URLs.'
     );
   } else {
     lines.push(
-      `SMART UI BOXES (Use ONLY when helpful, keep normal chat as plain text):
-- For programming code or terminal commands: use fenced code blocks (\`\`\`language ... \`\`\`).
-- For ready-to-copy text requested by the user (emails, WhatsApp messages, captions, bios, cover letters, prompts): wrap inside :::copy Short Title\\n...\\n:::
-- For step-by-step math solutions: wrap inside :::math Short Title\\n...\\nFinal Answer: ...\\n::: (still NO LaTeX, plain math text only).
-- For important tips, takeaways, or warnings: wrap inside :::tip Short Title\\n...\\n::: or :::warning Short Title\\n...\\n:::
-- For shayari, quotes, or poems: wrap inside :::quote Short Title\\n...\\n:::
-- For comparisons or structured data: use a clean Markdown table (| Col 1 | Col 2 |).`
+      `SMART BOXES (optional, use ONLY when helpful): fenced code blocks (\`\`\`lang...\`\`\`), :::copy Title\\n...\\n:::, :::math Title\\n...\\nFinal Answer: ...\\n:::, :::tip Title\\n...\\n:::, :::quote Title\\n...\\n:::, or Markdown tables.`
     );
   }
 
@@ -1337,47 +1259,46 @@ SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete c
   if (customKnowledge && (!intent.isGreetingOrShort || intent.needsAboutBio)) {
     lines.push(`ABOUT VIKASH (VERIFIED):\n${customKnowledge.aboutMe || ''}`);
     if (Array.isArray(customKnowledge.education)) {
-      const compactEdu = customKnowledge.education
-        .map(
-          (e) =>
-            `- ${e.level}: ${e.course} @ ${e.institute} (${e.passingYear || e.duration || ''}${e.percentage ? `, ${e.percentage}` : ''})`
-        )
-        .join('\n');
-      lines.push(`EDUCATION (VERIFIED):\n${compactEdu}`);
+      lines.push(
+        `EDUCATION:\n${customKnowledge.education
+          .map(
+            (e) =>
+              `- ${e.level}: ${e.course} @ ${e.institute} (${e.passingYear || e.duration || ''}${e.percentage ? `, ${e.percentage}` : ''})`
+          )
+          .join('\n')}`
+      );
     }
     if (Array.isArray(customKnowledge.trainingsAndAwards)) {
-      const compactTrainings = customKnowledge.trainingsAndAwards
-        .map(
-          (t) =>
-            `- ${t.title} @ ${t.organization} (${t.when || t.duration})${t.award ? ` — Award: ${t.award}` : ''}`
-        )
-        .join('\n');
-      lines.push(`TRAININGS, CERTIFICATES & AWARDS (VERIFIED):\n${compactTrainings}`);
+      lines.push(
+        `TRAININGS & AWARDS:\n${customKnowledge.trainingsAndAwards
+          .map(
+            (t) =>
+              `- ${t.title} @ ${t.organization} (${t.when || t.duration})${t.award ? ` — Award: ${t.award}` : ''}`
+          )
+          .join('\n')}`
+      );
     }
     if (Array.isArray(customKnowledge.skills)) {
-      lines.push(`SKILLS (VERIFIED): ${customKnowledge.skills.join(', ')}`);
+      lines.push(`SKILLS: ${customKnowledge.skills.join(', ')}`);
     }
     if (Array.isArray(customKnowledge.highlights)) {
-      lines.push(`HIGHLIGHTS (VERIFIED):\n- ${customKnowledge.highlights.join('\n- ')}`);
+      lines.push(`HIGHLIGHTS:\n- ${customKnowledge.highlights.join('\n- ')}`);
     }
   }
 
   if (intent.needsLinkedIn) {
     const linkedInSummary = formatLinkedInSummaryForPrompt(VIKASH_LINKEDIN_DATA, socialLinks);
-    if (linkedInSummary) {
-      lines.push(`LINKEDIN DATA (VERIFIED EXPORT):\n${linkedInSummary}`);
-    }
+    if (linkedInSummary) lines.push(`LINKEDIN DATA:\n${linkedInSummary}`);
   }
 
   if (!intent.isGreetingOrShort && Array.isArray(liveSupabaseNotes) && liveSupabaseNotes.length > 0) {
-    const formattedNotes = liveSupabaseNotes
-      .map((n) => {
-        const timeTag = formatNoteRelativeAge(n.created_at);
-        return `- [${timeTag ? `${timeTag} | ` : ''}Category: ${n.category || 'General'}]: ${n.note_text}`;
-      })
-      .join('\n');
     lines.push(
-      `LIVE NOTES ADDED BY VIKASH (Compare each note's "Saved on" date against TODAY'S DATE "${ist.dateStr}" — if a note mentions an event/exam/month that has already passed as of today, treat it as a PAST update from that date, NOT as something happening right now!):\n${formattedNotes}`
+      `LIVE NOTES BY VIKASH:\n${liveSupabaseNotes
+        .map((n) => {
+          const timeTag = formatNoteRelativeAge(n.created_at);
+          return `- [${timeTag ? `${timeTag} | ` : ''}${n.category || 'General'}]: ${n.note_text}`;
+        })
+        .join('\n')}`
     );
   }
 
@@ -1386,24 +1307,27 @@ SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete c
       ? ghData.repos
           .map(
             (r, i) =>
-              `${i + 1}. ${r.name} — ${r.description} | Tech: ${r.tags.join(', ') || 'Code'} | Stars: ${r.stars} | Updated: ${r.updatedAt} | GitHub: ${r.githubUrl}${r.liveUrl ? ` | Live: ${r.liveUrl}` : ''}`
+              `${i + 1}. ${r.name} — ${r.description} | Tech: ${r.tags.join(', ') || 'Code'} | Stars: ${r.stars} | GitHub: ${r.githubUrl}${r.liveUrl ? ` | Live: ${r.liveUrl}` : ''}`
           )
           .join('\n')
       : 'GitHub repositories not loaded.';
     lines.push(
-      `LIVE GITHUB (${ghData?.name || 'Vikash'} | Repos: ${ghData?.publicRepos ?? 0} | Followers: ${ghData?.followers ?? 0}):\n${projectsSummary}`
+      `LIVE GITHUB (${ghData?.name || 'Vikash'} | Repos: ${ghData?.publicRepos ?? 0}):\n${projectsSummary}`
     );
   }
 
   if (intent.needsInstagramStats) {
-    const igSummary = igData
-      ? formatInstagramSummaryForPrompt(igData, userMessage)
-      : 'Instagram Graph API is not connected yet (tell the user politely that live Instagram stats will appear once IG token is connected, and share the Instagram profile link if available).';
-    lines.push(`INSTAGRAM DATA (LIVE):\n${igSummary}`);
+    lines.push(
+      `INSTAGRAM DATA:\n${
+        igData
+          ? formatInstagramSummaryForPrompt(igData, userMessage)
+          : 'Instagram stats unavailable right now.'
+      }`
+    );
   }
 
   if (intent.needsFacebookStats && fbData) {
-    lines.push(`FACEBOOK PAGE DATA (LIVE):\n${formatFacebookSummaryForPrompt(fbData, userMessage)}`);
+    lines.push(`FACEBOOK DATA:\n${formatFacebookSummaryForPrompt(fbData, userMessage)}`);
   }
 
   if (intent.needsSocialLinks || intent.needsHiringLead || intent.needsGitHub || intent.needsLinkedIn) {
@@ -1425,16 +1349,12 @@ SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete c
       .map(([k, v]) => `- ${k}: ${v}`)
       .join('\n');
 
-    lines.push(`VERIFIED LINKS (Only share URLs listed here for Vikash):\n${availableLinks}`);
+    lines.push(`VERIFIED LINKS:\n${availableLinks}`);
   }
-
-  lines.push(
-    'Always finish your thoughts/sentences completely (never cut off mid-sentence). Keep replies clear and well-structured. If the visitor asks for ONLY the latest/last project or one specific project, answer ONLY about that requested project — do not list other unrelated projects unless asked.'
-  );
 
   if (!isLiveCall && !intent.isGreetingOrShort) {
     lines.push(
-      'ENGAGING FOLLOW-UP RULE: At the very end of your response, add 1 short, natural, context-specific follow-up question in the SAME language/script as your reply (Hinglish by default, e.g., "Agar aap chahein toh main iska koi aur example ya next step bhi bata sakta hoon — bataiye?"). Keep it crisp (1 line only).'
+      'FOLLOW-UP: End with 1 short, natural follow-up question in the same language/script.'
     );
   }
 
@@ -1494,14 +1414,10 @@ function selectRelevantProjects(message, ghData, intent) {
       m
     ) && !/all|sabhi|सभी|सारे|projects|प्रोजेक्ट्स|list|दिखाओ सब/i.test(m);
 
-  if (asksOnlyLatest) {
-    return ghData.repos.slice(0, 1);
-  }
+  if (asksOnlyLatest) return ghData.repos.slice(0, 1);
 
   const nameMatches = ghData.repos.filter((r) => m.includes(String(r.name || '').toLowerCase()));
-  if (nameMatches.length > 0) {
-    return nameMatches.slice(0, 2);
-  }
+  if (nameMatches.length > 0) return nameMatches.slice(0, 2);
 
   const filtered = ghData.repos.filter((r) => {
     const hay = `${r.name} ${r.description} ${r.tags.join(' ')}`.toLowerCase();
@@ -1571,12 +1487,13 @@ function buildRichPreviewsForReply(replyText, igData, fbData) {
 
 function buildGracefulOfflineReply(message) {
   const m = String(message || '').trim().toLowerCase();
-  if (/^(hi+|hello+|hey+|namaste|hlo+)[\s!?.]*$/i.test(m)) {
-    return 'Namaste! Main Vikash AI hoon — bataiye, aaj kya help karoon?';
+  if (/^(hi+|hello+|hey+|namaste|hlo+|kya haal|kaise ho)[\s!?.]*$/i.test(m)) {
+    return 'Namaste! Sab badhiya hai — main Vikash AI hoon, bataiye aaj kya help karoon?';
   }
   return '';
 }
 
+// Sequential 1-model-at-a-time SSE opener (prevents 2x quota burn & 429s + disables slow HIGH thinking)
 async function openGeminiSSEStream(
   apiKey,
   systemInstruction,
@@ -1586,21 +1503,29 @@ async function openGeminiSSEStream(
   hasImage = false
 ) {
   const cleanKey = String(apiKey || '').trim();
-  const rawModels = await getCandidateModels(cleanKey);
+  const rawModels = getCandidateModelsSync(cleanKey);
   const models = hasImage
     ? rawModels.filter((m) => !m.toLowerCase().includes('gemma'))
     : rawModels;
-  const candidatePool = models.length > 0 ? models : ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+  const candidatePool =
+    models.length > 0 ? models : ['gemini-flash-lite-latest', 'gemini-flash-latest'];
+
   const errors = [];
   const failedThisTurn = new Set();
   const transient503Models = [];
-  const maxTokens = isLiveCall ? 420 : 4096;
+  const maxTokens = isLiveCall ? 420 : 2048;
 
-  const attemptSingleModel = async (modelName, withSearch, timeoutMs) => {
+  const attemptSingleModel = async (modelName, withSearch, timeoutMs, includeThinkingConfig = true) => {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const genConfig = buildGenerationConfig(modelName, {
+      temperature: withSearch ? 0.25 : 0.45,
+      maxOutputTokens: maxTokens,
+      includeThinkingConfig: includeThinkingConfig && !isGemma
+    });
 
     const payload = isGemma
       ? {
@@ -1609,15 +1534,12 @@ async function openGeminiSSEStream(
             { role: 'model', parts: [{ text: 'Understood.' }] },
             ...contents
           ],
-          generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
+          generationConfig: genConfig
         }
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: {
-            temperature: withSearch ? 0.25 : 0.45,
-            maxOutputTokens: maxTokens
-          }
+          generationConfig: genConfig
         };
 
     if (withSearch && !isGemma) {
@@ -1638,11 +1560,17 @@ async function openGeminiSSEStream(
 
       if (res.ok && res.body) {
         cachedWorkingModel = modelName;
-        return { ok: true, response: res, modelUsed: modelName, controller };
+        return { ok: true, response: res, modelUsed: modelName };
       }
 
       const errTxt = await res.text().catch(() => '');
-      errors.push(`${modelName}[search=${withSearch}](${res.status}): ${errTxt.slice(0, 80)}`);
+
+      // Auto-retry once without thinkingConfig if a model ever rejects thinkingLevel/thinkingBudget
+      if (res.status === 400 && includeThinkingConfig && /thinking/i.test(errTxt)) {
+        return attemptSingleModel(modelName, withSearch, timeoutMs, false);
+      }
+
+      errors.push(`${modelName}(${res.status}): ${errTxt.slice(0, 80)}`);
 
       if (res.status === 404) {
         notFoundModels.add(modelName);
@@ -1652,55 +1580,27 @@ async function openGeminiSSEStream(
         failedThisTurn.add(modelName);
       } else if (res.status === 503) {
         transient503Models.push(modelName);
-      } else if (res.status === 400 || res.status === 500) {
+        failedThisTurn.add(modelName);
+      } else {
         failedThisTurn.add(modelName);
       }
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      throw new Error(`HTTP ${res.status}`);
+      return { ok: false };
     } catch (err) {
       clearTimeout(timer);
-      if (err?.name === 'AbortError') {
-        errors.push(`${modelName}[search=${withSearch}]: timeout`);
-      }
+      errors.push(`${modelName}: ${err?.name === 'AbortError' ? 'timeout' : err?.message || 'err'}`);
       failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
-      throw err;
+      return { ok: false };
     }
   };
 
-  const wave1 = candidatePool.slice(0, 2);
-  if (wave1.length > 0) {
-    try {
-      const winner = await Promise.any(
-        wave1.map((m) =>
-          attemptSingleModel(
-            m,
-            useSearch && !hasImage && !m.includes('gemma'),
-            hasImage ? 12000 : useSearch ? 6500 : 4500
-          )
-        )
-      );
-      return { ok: true, response: winner.response, modelUsed: winner.modelUsed, failedThisTurn };
-    } catch {
-      console.log('[Vikash AI Fallback] Wave-1 SSE failed -> falling back to Wave-2:', errors.join(' | '));
-    }
-  }
-
-  const wave2Base = hasImage
-    ? candidatePool.slice(2)
-    : ['gemma-3-27b-it', 'gemma-3-12b-it', ...candidatePool.slice(2)];
-  const wave2 = [...new Set(wave2Base)].filter(
-    (m) => !wave1.includes(m) && !failedThisTurn.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
-  );
-  if (wave2.length > 0) {
-    try {
-      const winner2 = await Promise.any(
-        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, hasImage ? 12000 : 5000))
-      );
-      console.log(`[Vikash AI Fallback] Wave-2 SSE succeeded with ${winner2.modelUsed}`);
-      return { ok: true, response: winner2.response, modelUsed: winner2.modelUsed, failedThisTurn };
-    } catch {
-      console.log('[Vikash AI Fallback] Wave-2 SSE also failed -> moving to Buffered Rescue:', errors.join(' | '));
+  for (const modelName of candidatePool.slice(0, 4)) {
+    const withSearch = useSearch && !hasImage && !modelName.toLowerCase().includes('gemma');
+    const timeoutMs = hasImage ? 9000 : withSearch ? 5500 : 3500;
+    const result = await attemptSingleModel(modelName, withSearch, timeoutMs, true);
+    if (result.ok) {
+      return { ok: true, response: result.response, modelUsed: result.modelUsed, failedThisTurn };
     }
   }
 
@@ -1715,10 +1615,10 @@ async function callGeminiBufferedRescue(
   hasImage = false
 ) {
   const cleanKey = String(apiKey || '').trim();
-  const allModels = await getCandidateModels(cleanKey);
+  const allModels = getCandidateModelsSync(cleanKey);
   const baseRescue = hasImage
     ? allModels.filter((m) => !m.toLowerCase().includes('gemma'))
-    : ['gemma-3-27b-it', 'gemma-3-12b-it', ...allModels];
+    : ['gemini-flash-lite-latest', 'gemma-3-27b-it', ...allModels];
   const prioritizedPool = [...new Set(baseRescue)].filter(
     (m) => !skipModels.has(m) && !notFoundModels.has(m) && !isModelCoolingDown(m)
   );
@@ -1726,13 +1626,19 @@ async function callGeminiBufferedRescue(
     prioritizedPool.length > 0
       ? prioritizedPool
       : hasImage
-      ? ['gemini-flash-latest', 'gemini-flash-lite-latest']
-      : ['gemma-3-27b-it', 'gemma-3-12b-it', 'gemini-flash-latest'];
+      ? ['gemini-flash-lite-latest', 'gemini-flash-latest']
+      : ['gemini-flash-lite-latest', 'gemma-3-27b-it', 'gemini-flash-latest'];
   const errors = [];
 
-  for (const modelName of pool.slice(0, 3)) {
+  for (const modelName of pool.slice(0, 2)) {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+    const genConfig = buildGenerationConfig(modelName, {
+      temperature: 0.45,
+      maxOutputTokens: 2048,
+      includeThinkingConfig: !isGemma
+    });
+
     const payload = isGemma
       ? {
           contents: [
@@ -1740,12 +1646,12 @@ async function callGeminiBufferedRescue(
             { role: 'model', parts: [{ text: 'Understood.' }] },
             ...contents
           ],
-          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+          generationConfig: genConfig
         }
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+          generationConfig: genConfig
         };
 
     try {
@@ -1759,7 +1665,7 @@ async function callGeminiBufferedRescue(
           },
           body: JSON.stringify(payload)
         },
-        hasImage ? 12000 : 7500
+        hasImage ? 8000 : 5000
       );
 
       if (res.ok) {
@@ -1776,7 +1682,7 @@ async function callGeminiBufferedRescue(
         }
       } else {
         const errTxt = await res.text().catch(() => '');
-        errors.push(`rescue-${modelName}(${res.status}): ${errTxt.slice(0, 90)}`);
+        errors.push(`rescue-${modelName}(${res.status}): ${errTxt.slice(0, 80)}`);
         if (res.status === 404) notFoundModels.add(modelName);
         if (res.status === 429) markModelCooldown(modelName, 45000);
       }
@@ -1906,16 +1812,13 @@ export default async (req) => {
         body.chatMode === 'recruiter'
           ? 'The visitor opened Portfolio/Recruiter mode.'
           : 'The visitor opened Vikash AI personal assistant.';
-      const prompt = `Generate a fresh, warm, 1-line friendly Hinglish (Hindi written in English/Roman letters, NO Devanagari) welcome greeting (max 14 words) for "Vikash AI" (Personal Assistant of Vikash Kumar Gupta). ${modeHint} Today is ${ist.dateStr}, ${ist.timeStr}. No markdown, just 1 crisp friendly line.`;
+      const prompt = `Generate a fresh, warm, 1-line friendly Hinglish (Roman letters) welcome greeting (max 14 words) for "Vikash AI". ${modeHint} Today is ${ist.dateStr}, ${ist.timeStr}.`;
 
       const rescue = await callGeminiBufferedRescue(
         apiKey,
-        'You are Vikash AI. Output only 1 short friendly Hinglish (Roman script) greeting line.',
+        'You are Vikash AI. Output only 1 short friendly Hinglish greeting line.',
         [{ role: 'user', parts: [{ text: prompt }] }]
       );
-      if (!rescue.ok) {
-        console.log('[Vikash AI Fallback] Welcome Greeting AI failed -> using static greeting:', rescue.errorText);
-      }
       return jsonResponse(200, {
         success: true,
         welcome: rescue.ok ? rescue.text : 'Namaste! Main Vikash AI hoon — bataiye, aaj kya help karoon?'
@@ -1984,21 +1887,9 @@ export default async (req) => {
             emitStatus('Understanding your request...');
           }
 
-          if (intent.needsAppContext) {
-            emitStatus('Checking live app controls & voice options...');
-          }
-          if (intent.needsGitHub) {
-            emitStatus('Fetching latest GitHub projects...');
-          }
-          if (intent.needsLinkedIn) {
-            emitStatus('Reviewing verified profile & certificates...');
-          }
-          if (intent.needsInstagramStats) {
-            emitStatus('Syncing latest Instagram updates...');
-          }
-          if (intent.needsFacebookStats) {
-            emitStatus('Checking latest Facebook updates...');
-          }
+          if (intent.needsGitHub) emitStatus('Fetching latest GitHub projects...');
+          if (intent.needsInstagramStats) emitStatus('Syncing latest Instagram updates...');
+          if (intent.needsFacebookStats) emitStatus('Checking latest Facebook updates...');
 
           const [ghData, igData, fbData, liveSupabaseNotes] = await Promise.all([
             intent.needsGitHub ? fetchGitHubData() : Promise.resolve(cachedGithub),
@@ -2006,10 +1897,6 @@ export default async (req) => {
             intent.needsFacebookStats ? fetchFacebookData() : Promise.resolve(cachedFacebook),
             !intent.isGreetingOrShort ? fetchLiveCustomNotes() : Promise.resolve(cachedCustomNotes || [])
           ]);
-
-          if (!intent.needsGitHub && !cachedGithub) {
-            fetchGitHubData().catch(() => {});
-          }
 
           const socialLinks = getSocialLinks(ghData, igData, body.customKnowledge);
           const detectedName = detectVisitorNameFromText(effectiveUserText);
@@ -2040,7 +1927,7 @@ export default async (req) => {
             ist
           });
 
-          const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 8;
+          const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
           const contents = buildValidGeminiContents(
             Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
             effectiveUserText,
@@ -2060,9 +1947,7 @@ export default async (req) => {
           if (intent.needsGoogleSearch && !hasImage) {
             emitStatus('Searching Google for the latest info...');
           } else if (hasImage) {
-            emitStatus('Reading visual details & preparing answer...');
-          } else if (!intent.isGreetingOrShort) {
-            emitStatus('Putting the best answer together...');
+            emitStatus('Reading visual details...');
           } else {
             emitStatus('Preparing reply...');
           }
@@ -2089,12 +1974,7 @@ export default async (req) => {
           );
 
           if (!sseResult.ok) {
-            emitStatus('Refining response for accuracy...');
-            if (Array.isArray(sseResult.transient503Models) && sseResult.transient503Models.length > 0) {
-              console.log('[Vikash AI Fallback] 503 busy detected -> waiting 750ms before Buffered Rescue');
-              await new Promise((r) => setTimeout(r, 750));
-            }
-
+            emitStatus('Refining response...');
             const rescue = await callGeminiBufferedRescue(
               apiKey,
               systemInstruction,
@@ -2106,9 +1986,6 @@ export default async (req) => {
             const finalRescueRaw = rescue.ok && rescue.text ? rescue.text : gracefulText;
 
             if (finalRescueRaw) {
-              console.log(
-                `[Vikash AI Fallback] Chat served via ${rescue.ok ? `Buffered Rescue (${rescue.modelUsed})` : 'Offline Graceful Reply'}`
-              );
               actionFilter.push(finalRescueRaw);
               actionFilter.flush();
 
@@ -2142,19 +2019,15 @@ export default async (req) => {
               return;
             }
 
-            const combinedErr = `${sseResult.errorText} | ${rescue.errorText || ''}`;
-            console.log('[Vikash AI Fallback] All models & rescue failed -> sending error fallback:', combinedErr);
             sendEvent({
               type: 'done',
               isError: true,
-              debugError: combinedErr,
+              debugError: `${sseResult.errorText} | ${rescue.errorText || ''}`,
               reply: 'Something went wrong, please try again.'
             });
             controller.close();
             return;
           }
-
-          emitStatus(intent.needsGoogleSearch && !hasImage ? 'Found results, finalizing reply...' : 'Finalizing reply...');
 
           let buf = '';
           let lastFinishReason = '';
@@ -2202,10 +2075,6 @@ export default async (req) => {
           actionFilter.flush();
 
           if (!fullReply.trim()) {
-            emitStatus('Double-checking your answer...');
-            console.log(
-              `[Vikash AI Fallback] Empty SSE stream from ${sseResult.modelUsed} -> triggering Buffered Rescue`
-            );
             const skipSet = new Set(sseResult.failedThisTurn || []);
             if (sseResult.modelUsed) skipSet.add(sseResult.modelUsed);
             if (cachedWorkingModel === sseResult.modelUsed) cachedWorkingModel = null;
@@ -2218,33 +2087,17 @@ export default async (req) => {
               hasImage
             );
             if (rescue.ok && rescue.text) {
-              console.log(`[Vikash AI Fallback] Empty stream rescued by ${rescue.modelUsed}`);
               actionFilter.push(rescue.text);
               actionFilter.flush();
             } else {
-              console.log('[Vikash AI Fallback] Filtered rescue failed -> retrying with full model pool');
-              const rescueAny = await callGeminiBufferedRescue(
-                apiKey,
-                systemInstruction,
-                contents,
-                new Set(),
-                hasImage
-              );
-              if (rescueAny.ok && rescueAny.text) {
-                console.log(`[Vikash AI Fallback] Empty stream rescued by fallback pool (${rescueAny.modelUsed})`);
-                actionFilter.push(rescueAny.text);
-                actionFilter.flush();
-              } else {
-                console.log('[Vikash AI Fallback] Empty stream rescue failed completely');
-                sendEvent({
-                  type: 'done',
-                  isError: true,
-                  debugError: `Empty stream from ${sseResult.modelUsed} | ${rescue.errorText || ''} | ${rescueAny.errorText || ''}`,
-                  reply: 'Something went wrong, please try again.'
-                });
-                controller.close();
-                return;
-              }
+              sendEvent({
+                type: 'done',
+                isError: true,
+                debugError: `Empty stream from ${sseResult.modelUsed} | ${rescue.errorText || ''}`,
+                reply: 'Something went wrong, please try again.'
+              });
+              controller.close();
+              return;
             }
           }
 
@@ -2279,7 +2132,6 @@ export default async (req) => {
 
           controller.close();
         } catch (streamErr) {
-          console.log('[Vikash AI Fallback] SSE stream interrupted mid-flight:', streamErr?.message || 'error');
           sendEvent({
             type: 'done',
             isError: true,
@@ -2300,7 +2152,6 @@ export default async (req) => {
       }
     });
   } catch (err) {
-    console.log('[Vikash AI Fallback] Top-level personalChat exception:', err?.message || 'error');
     return jsonResponse(500, {
       success: false,
       isError: true,

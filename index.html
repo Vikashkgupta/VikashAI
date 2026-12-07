@@ -1,34 +1,77 @@
 <!doctype html>
-<html lang="hi">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Vikash AI — Personal Assistant</title>
-    <link rel="icon" type="image/jpeg" href="/vikash.jpg" />
+    <meta name="theme-color" content="#ffffff" />
+
+    <!-- Primary SEO Meta Tags -->
+     <meta name="google-site-verification" content="iCEwj53n6oyLKrDFHxixL8B2gFMHEAOGEUOPtHGWRHY" />
+    <title>Vikash AI — Personal AI Assistant of Vikash Kumar Gupta</title>
+    <meta
+      name="description"
+      content="Chat or talk live with Vikash AI — the personal AI assistant of Vikash Kumar Gupta (MERN Stack Developer & B.Tech AIML Student). Explore projects, skills, certificates, multi-voice audio & vision AI."
+    />
+    <meta
+      name="keywords"
+      content="Vikash AI, Ask Vikash, Vikash Kumar Gupta, MERN Stack Developer, B.Tech AIML, Personal AI Assistant, Portfolio AI, React Developer, Node.js Developer"
+    />
+    <meta name="author" content="Vikash Kumar Gupta" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://askvikash.netlify.app/" />
+
+    <!-- Favicon & App Icons -->
+    <link rel="icon" type="image/jpeg" href="/avatar.jpg" />
+    <link rel="apple-touch-icon" href="/avatar.jpg" />
+
+    <!-- Open Graph / WhatsApp / LinkedIn / Facebook Preview Card -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Vikash AI" />
+    <meta property="og:url" content="https://askvikash.netlify.app/" />
+    <meta property="og:title" content="Vikash AI — Personal AI Assistant of Vikash Kumar Gupta" />
+    <meta
+      property="og:description"
+      content="Ask anything about Vikash Kumar Gupta's projects, MERN stack skills, certificates, or talk hands-free with Multi-Voice Live Call & Vision AI."
+    />
+    <meta property="og:image" content="https://askvikash.netlify.app/avatar.jpg" />
+    <meta property="og:image:alt" content="Vikash AI — Vikash Kumar Gupta" />
+
+    <!-- Twitter (X) Summary Card -->
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:url" content="https://askvikash.netlify.app/" />
+    <meta name="twitter:title" content="Vikash AI — Personal AI Assistant of Vikash Kumar Gupta" />
+    <meta
+      name="twitter:description"
+      content="Chat or talk live with Vikash AI — Personal Assistant of Vikash Kumar Gupta (MERN Stack Developer & B.Tech AIML Student)."
+    />
+    <meta name="twitter:image" content="https://askvikash.netlify.app/avatar.jpg" />
+
+    <!-- Google Rich Results Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Vikash AI",
+        "alternateName": "Ask Vikash",
+        "url": "https://askvikash.netlify.app/",
+        "description": "Personal AI Assistant of Vikash Kumar Gupta featuring Multi-Voice Live Call, Vision AI, and verified portfolio knowledge.",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "All",
+        "author": {
+          "@type": "Person",
+          "name": "Vikash Kumar Gupta",
+          "url": "https://vikashkumargupta.netlify.app",
+          "jobTitle": "MERN Stack Developer & B.Tech AIML Student",
+          "sameAs": [
+            "https://github.com/Vikashkgupta",
+            "https://askvikash.netlify.app"
+          ]
+        }
+      }
+    </script>
   </head>
   <body class="bg-white text-neutral-900 antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
-    <script>
-      // Automatically removes Netlify's injected "Powered by Netlify" Shadow DOM badge on mobile
-      (function () {
-        const removeNetlifyBadge = () => {
-          document.querySelectorAll('a[href*="netlify.com"], iframe[src*="netlify"]').forEach((el) => el.remove());
-          document.querySelectorAll('body > div, body > aside, body > netlify-drawer').forEach((el) => {
-            if (el.id === 'root') return;
-            const shadowText = el.shadowRoot ? el.shadowRoot.textContent || '' : '';
-            const plainText = el.textContent || '';
-            if (/powered by netlify/i.test(shadowText + ' ' + plainText)) {
-              el.remove();
-            }
-          });
-        };
-        removeNetlifyBadge();
-        new MutationObserver(removeNetlifyBadge).observe(document.documentElement, {
-          childList: true,
-          subtree: true
-        });
-      })();
-    </script>
   </body>
 </html>

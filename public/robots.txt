@@ -1,0 +1,9 @@
+User-agent: *
+
+Allow: /
+
+Disallow: /.netlify/
+
+
+
+Sitemap: https://askvikash.netlify.app/sitemap.xml

@@ -1,7 +1,7 @@
 // File: src/components/FormattedMessage.jsx
-// Vikash AI — Rich Message Formatter, Smart Boxes, Resume Card & PDF Preview Modal
+// Vikash AI — Rich Message Formatter, Smart Boxes (:: or :::), Action Icons & Lead Card
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { APP_CONFIG } from '../config/appConfig';
 
 export function ActionChipIcon({ type }) {
@@ -247,14 +247,14 @@ function parseSmartBlocks(rawText) {
       continue;
     }
 
-    const boxOpen = trimmed.match(/^:::(copy|math|tip|warning|note|quote)(?:\s+(.*))?$/i);
+    const boxOpen = trimmed.match(/^:{2,3}(copy|math|tip|warning|note|quote)(?:\s+(.*))?$/i);
     if (boxOpen) {
       flushText();
       const boxType = boxOpen[1].toLowerCase();
       const title = (boxOpen[2] || '').trim();
       const boxLines = [];
       i += 1;
-      while (i < lines.length && lines[i].trim() !== ':::') {
+      while (i < lines.length && !/^:{2,3}\s*$/.test(lines[i].trim())) {
         boxLines.push(lines[i]);
         i += 1;
       }
@@ -455,142 +455,6 @@ export default function FormattedMessage({ text }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-export function ResumeCard({ onPreview, onDownload }) {
-  return (
-    <div className="mt-2 p-3.5 rounded-2xl bg-neutral-50 border border-neutral-200/90 max-w-sm space-y-3 shadow-2xs">
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200/70 text-red-600 flex items-center justify-center flex-shrink-0">
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="1.9"
-              d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"
-            />
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" d="M13 3v6h6" />
-          </svg>
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold text-neutral-900 truncate">
-            Vikash Kumar Gupta — Resume
-          </div>
-          <div className="text-[11px] text-neutral-500 truncate">
-            B.Tech AIML • MERN Stack Developer • PDF
-          </div>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onPreview}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-neutral-100 border border-neutral-200 text-neutral-800 text-xs font-medium transition-colors"
-        >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-            />
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"
-            />
-          </svg>
-          <span>Preview</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onDownload}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium transition-colors"
-        >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V4"
-            />
-          </svg>
-          <span>Download PDF</span>
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export function ResumePreviewModal({ isOpen, onClose, onDownload }) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
-  return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-5"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[90dvh] bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-neutral-200 flex flex-col overflow-hidden"
-      >
-        <div className="flex-none flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-neutral-200 bg-neutral-50">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-neutral-900 truncate">
-              Vikash Kumar Gupta — Resume
-            </div>
-            <div className="text-[11px] text-neutral-500 truncate">{APP_CONFIG.RESUME_FILENAME}</div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <a
-              href={APP_CONFIG.RESUME_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3 py-1.5 rounded-xl bg-white hover:bg-neutral-100 border border-neutral-200 text-neutral-700 text-xs font-medium transition-colors"
-            >
-              Open Tab ↗
-            </a>
-            <button
-              type="button"
-              onClick={onDownload}
-              className="px-3.5 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium transition-colors"
-            >
-              Download PDF
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Resume Preview"
-              className="w-8 h-8 rounded-full bg-neutral-200/80 hover:bg-neutral-300 text-neutral-700 flex items-center justify-center text-lg transition-colors"
-            >
-              &times;
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 bg-neutral-100 relative">
-          <iframe
-            src={`${APP_CONFIG.RESUME_URL}#toolbar=1&view=FitH`}
-            title="Vikash Kumar Gupta Resume"
-            className="w-full h-full border-0"
-          />
-        </div>
-      </div>
     </div>
   );
 }
