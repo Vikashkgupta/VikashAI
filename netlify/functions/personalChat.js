@@ -211,17 +211,6 @@ async function getCandidateModels(apiKey) {
   return diversified;
 }
 
-// Low-latency generationConfig: keeps Gemini 3 fast (LOW thinking) so long replies finish cleanly
-function buildGenerationConfig(modelName, { temperature, maxOutputTokens, includeThinkingConfig = true }) {
-  const cfg = { temperature, maxOutputTokens };
-  if (!includeThinkingConfig) return cfg;
-  const lower = String(modelName || '').toLowerCase();
-  if (lower.startsWith('gemini-3')) {
-    cfg.thinkingConfig = { thinkingLevel: 'LOW' };
-  }
-  return cfg;
-}
-
 // Cleanly intercepts all whitelisted [[ACTION:...]] tags even when split across SSE chunks
 function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
   let pending = '';
@@ -1635,17 +1624,11 @@ async function openGeminiSSEStream(
   const transient503Models = [];
   const maxTokens = isLiveCall ? 420 : 4096;
 
-  const attemptSingleModel = async (modelName, withSearch, timeoutMs, includeThinkingConfig = true) => {
+  const attemptSingleModel = async (modelName, withSearch, timeoutMs) => {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    const genConfig = buildGenerationConfig(modelName, {
-      temperature: withSearch ? 0.25 : 0.45,
-      maxOutputTokens: maxTokens,
-      includeThinkingConfig: includeThinkingConfig && !isGemma
-    });
 
     const payload = isGemma
       ? {
@@ -1654,12 +1637,15 @@ async function openGeminiSSEStream(
             { role: 'model', parts: [{ text: 'Understood.' }] },
             ...contents
           ],
-          generationConfig: genConfig
+          generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
         }
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: genConfig
+          generationConfig: {
+            temperature: withSearch ? 0.25 : 0.45,
+            maxOutputTokens: maxTokens
+          }
         };
 
     if (withSearch && !isGemma) {
@@ -1684,11 +1670,6 @@ async function openGeminiSSEStream(
       }
 
       const errTxt = await res.text().catch(() => '');
-
-      if (res.status === 400 && includeThinkingConfig && /thinking/i.test(errTxt)) {
-        return attemptSingleModel(modelName, withSearch, timeoutMs, false);
-      }
-
       errors.push(`${modelName}[search=${withSearch}](${res.status}): ${errTxt.slice(0, 80)}`);
 
       if (res.status === 404) {
@@ -1723,8 +1704,7 @@ async function openGeminiSSEStream(
           attemptSingleModel(
             m,
             useSearch && !hasImage && !m.includes('gemma'),
-            hasImage ? 12000 : useSearch ? 6500 : 4500,
-            true
+            hasImage ? 12000 : useSearch ? 6500 : 4500
           )
         )
       );
@@ -1743,7 +1723,7 @@ async function openGeminiSSEStream(
   if (wave2.length > 0) {
     try {
       const winner2 = await Promise.any(
-        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, hasImage ? 12000 : 5000, true))
+        wave2.slice(0, 3).map((m) => attemptSingleModel(m, false, hasImage ? 12000 : 5000))
       );
       console.log(`[Vikash AI Fallback] Wave-2 SSE succeeded with ${winner2.modelUsed}`);
       return { ok: true, response: winner2.response, modelUsed: winner2.modelUsed, failedThisTurn };
@@ -1781,12 +1761,6 @@ async function callGeminiBufferedRescue(
   for (const modelName of pool.slice(0, 3)) {
     const isGemma = modelName.toLowerCase().includes('gemma');
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
-    const genConfig = buildGenerationConfig(modelName, {
-      temperature: 0.45,
-      maxOutputTokens: 4096,
-      includeThinkingConfig: !isGemma
-    });
-
     const payload = isGemma
       ? {
           contents: [
@@ -1794,12 +1768,12 @@ async function callGeminiBufferedRescue(
             { role: 'model', parts: [{ text: 'Understood.' }] },
             ...contents
           ],
-          generationConfig: genConfig
+          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
         }
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: genConfig
+          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
         };
 
     try {
