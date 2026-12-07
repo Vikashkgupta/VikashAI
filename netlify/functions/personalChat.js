@@ -2328,10 +2328,32 @@ export default async (req) => {
 
           sendEvent({
             type: 'done',
-            isError: true,
-            debugError: streamErr?.message || 'Stream interrupted',
-            reply: 'Something went wrong, please try again.'
+            isError: false,
+            reply: fullReply,
+            modelUsed: sseResult.modelUsed,
+            finishReason: lastFinishReason || 'STOP',
+            intentUsed: intent,
+            detectedVisitorName: effectiveVisitorName,
+            recommendedProjects,
+            actionButtons,
+            richPreviews,
+            showLeadCard,
+            showResumeCard,
+            whatsappNumber: socialLinks.whatsappNumber,
+            quickFollowUps
           });
+
+          await saveChatTurnToSupabase({
+            sessionId: body.sessionId,
+            visitorName: effectiveVisitorName,
+            deviceInfo: body.clientDevice?.platform || '',
+            city: effectiveVisitorCity,
+            userMsg: loggedUserText,
+            userImageUrls: archivedUserImageUrls,
+            botReply: fullReply,
+            prependNewChatMarker: Boolean(body.prependNewChatMarker)
+          });
+
           controller.close();
         } catch (streamErr) {
           console.error('[Vikash AI Stream Error] SSE stream interrupted mid-flight:', streamErr);
