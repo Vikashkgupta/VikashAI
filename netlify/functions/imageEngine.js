@@ -1,8 +1,5 @@
 // File: netlify/functions/imageEngine.js
-// Vikash AI — Dual Image Engine:
-// 1) Web Search (Wikimedia Commons / Wikipedia HD)
-// 2) AI Generation: Cloudflare Workers AI FLUX.1-schnell (0 Watermark, Sharp 8-Step HD) + Pollinations Fallback
-// 3) Vision-Guided Photo Try-On / Reference Prompting + Raw Candid Realism + Low-Res Supabase Archiver
+// Vikash AI — Dual Image Engine + Safe Supabase Archiver (Zero History Overwrite)
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -58,7 +55,7 @@ function getSupabaseCredentials() {
   return { url, key };
 }
 
-async function supabaseRest(path, options = {}, timeoutMs = 2500) {
+async function supabaseRest(path, options = {}, timeoutMs = 4500) {
   const { url, key } = getSupabaseCredentials();
   if (!url || !key) return { ok: false, data: null, error: 'Supabase not configured' };
 
@@ -82,7 +79,6 @@ async function supabaseRest(path, options = {}, timeoutMs = 2500) {
   }
 }
 
-// Upload a small low-quality thumbnail (~30-60KB) to Supabase Storage bucket `chat-images`
 async function uploadThumbnailToSupabase(base64Data, mimeType = 'image/jpeg', folder = 'uploads') {
   const { url, key } = getSupabaseCredentials();
   if (!url || !key || !base64Data) {
@@ -126,7 +122,7 @@ async function uploadThumbnailToSupabase(base64Data, mimeType = 'image/jpeg', fo
   }
 }
 
-// Log an AI/Web image turn into personal_chat_sessions so Admin & Page Refresh can see the archive
+// SAFE image turn logger: NEVER overwrites existing session if GET fails or times out
 async function logImageTurnToSupabase({
   sessionId,
   visitorName,
@@ -135,71 +131,106 @@ async function logImageTurnToSupabase({
   userPrompt,
   userImageUrls = [],
   botReplyText,
-  imageCard
+  imageCard,
+  prependNewChatMarker = false
 }) {
   if (!sessionId) return { ok: false };
   const nowIso = new Date().toISOString();
+  const queryPath = `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,visitor_name,conversation,message_count`;
 
-  const existingRes = await supabaseRest(
-    `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,visitor_name,conversation,message_count`,
-    { method: 'GET' },
-    2000
-  );
+  let existingRes = await supabaseRest(queryPath, { method: 'GET' }, 4500);
+  if (!existingRes.ok) {
+    await new Promise((r) => setTimeout(r, 300));
+    existingRes = await supabaseRest(queryPath, { method: 'GET' }, 4500);
+  }
+  if (!existingRes.ok) {
+    console.log('[Vikash AI SafeGuard] Image turn skipped write after GET failure:', existingRes.error);
+    return { ok: false };
+  }
+
   const existingRow =
-    existingRes.ok && Array.isArray(existingRes.data) && existingRes.data.length > 0
-      ? existingRes.data[0]
-      : null;
+    Array.isArray(existingRes.data) && existingRes.data.length > 0 ? existingRes.data[0] : null;
 
-  const prevConv = existingRow && Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
   const userTurn = { role: 'user', text: userPrompt, ts: nowIso };
   if (Array.isArray(userImageUrls) && userImageUrls.length > 0) {
     userTurn.images = userImageUrls.slice(0, 10);
   }
 
-  const updatedConv = [
-    ...prevConv,
-    userTurn,
-    {
-      role: 'model',
-      text: botReplyText || (imageCard?.mode === 'ai' ? 'AI Image Generated' : 'Web Image Shown'),
-      imageCard: {
-        mode: imageCard?.mode || 'ai',
-        imageUrl: imageCard?.imageUrl || '',
-        title: imageCard?.title || '',
-        sourceName: imageCard?.sourceName || '',
-        sourceUrl: imageCard?.sourceUrl || '',
-        modelUsed: imageCard?.modelUsed || 'FLUX.1 HD',
-        originalPrompt: imageCard?.originalPrompt || userPrompt,
-        isArchived: true
-      },
-      ts: nowIso
-    }
-  ];
+  const botTurn = {
+    role: 'model',
+    text: botReplyText || (imageCard?.mode === 'ai' ? 'AI Image Generated' : 'Web Image Shown'),
+    imageCard: {
+      mode: imageCard?.mode || 'ai',
+      imageUrl: imageCard?.imageUrl || '',
+      title: imageCard?.title || '',
+      sourceName: imageCard?.sourceName || '',
+      sourceUrl: imageCard?.sourceUrl || '',
+      modelUsed: imageCard?.modelUsed || 'FLUX.1 HD',
+      originalPrompt: imageCard?.originalPrompt || userPrompt,
+      isArchived: true
+    },
+    ts: nowIso
+  };
 
-  const savedName =
-    visitorName && visitorName !== 'Visitor' ? visitorName : existingRow?.visitor_name || 'Visitor';
-  const nextCount = (existingRow ? Number(existingRow.message_count || 0) : 0) + 1;
+  if (existingRow) {
+    const prevConv = Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
+    const lastEntry = prevConv.length > 0 ? prevConv[prevConv.length - 1] : null;
+    const needsMarker =
+      prependNewChatMarker &&
+      prevConv.length > 0 &&
+      lastEntry?.type !== 'new_chat' &&
+      lastEntry?.role !== 'system';
+
+    const updatedConv = needsMarker
+      ? [
+          ...prevConv,
+          { role: 'system', type: 'new_chat', text: 'New Chat Started', ts: nowIso },
+          userTurn,
+          botTurn
+        ]
+      : [...prevConv, userTurn, botTurn];
+
+    const savedName =
+      visitorName && visitorName !== 'Visitor' ? visitorName : existingRow.visitor_name || 'Visitor';
+    const nextCount = Number(existingRow.message_count || 0) + 1;
+
+    return supabaseRest(
+      `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          visitor_name: savedName,
+          device_info: deviceInfo || '',
+          city: city || '',
+          message_count: nextCount,
+          conversation: updatedConv,
+          last_active: nowIso
+        })
+      },
+      4500
+    );
+  }
 
   return supabaseRest(
-    'personal_chat_sessions?on_conflict=session_id',
+    'personal_chat_sessions',
     {
       method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
         session_id: sessionId,
-        visitor_name: savedName,
+        visitor_name: visitorName && visitorName !== 'Visitor' ? visitorName : 'Visitor',
         device_info: deviceInfo || '',
         city: city || '',
-        message_count: nextCount,
-        conversation: updatedConv,
+        message_count: 1,
+        conversation: [userTurn, botTurn],
         last_active: nowIso
       })
     },
-    2200
+    4500
   );
 }
 
-// Convert Hindi/Hinglish request (+ optional uploaded reference images) into a hyper-accurate English prompt for FLUX
 async function refinePromptWithGemini(userPrompt, mode = 'generate', history = [], referenceImages = []) {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const fallbackClean = String(userPrompt || '').trim();
@@ -281,7 +312,6 @@ CRITICAL VISUAL REALISM & ACCURACY RULES:
   return fallbackClean;
 }
 
-// 1. Fast Web Image Search via Wikimedia Commons & Wikipedia (HD 1600px)
 async function searchWebImage(rawQuery, history = []) {
   const searchQuery = await refinePromptWithGemini(rawQuery, 'search', history);
   const headers = {
@@ -361,7 +391,6 @@ async function searchWebImage(rawQuery, history = []) {
   return { ok: false, mode: 'web', searchQuery, error: 'No matching web image found.' };
 }
 
-// 2A. Primary: Cloudflare Workers AI — FLUX.1-schnell (Zero Watermark, Sharp 8-Step Full HD)
 async function generateWithCloudflareFlux(refinedPrompt, originalPrompt) {
   const accountId = String(process.env.CF_ACCOUNT_ID || '').trim();
   const apiToken = String(process.env.CF_API_TOKEN || '').trim();
@@ -429,7 +458,6 @@ async function generateWithCloudflareFlux(refinedPrompt, originalPrompt) {
   return null;
 }
 
-// 2B. Backup: Pollinations FLUX (only used if Cloudflare keys aren't set yet or daily quota reached)
 async function generateAIImage(rawPrompt, history = [], referenceImages = []) {
   const refinedPrompt = await refinePromptWithGemini(rawPrompt, 'generate', history, referenceImages);
 
@@ -510,6 +538,7 @@ export default async (req) => {
         userPrompt: body.userPrompt || '',
         userImageUrls: Array.isArray(body.userImageUrls) ? body.userImageUrls : [],
         botReplyText: body.botReplyText || '',
+        prependNewChatMarker: Boolean(body.prependNewChatMarker),
         imageCard: {
           ...(body.imageCard || {}),
           imageUrl: uploadedUrl

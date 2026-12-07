@@ -92,9 +92,20 @@ export default function AdminModal({
 
   const handleCopyTranscript = async (session, e) => {
     e.stopPropagation();
-    const lines = (session.conversation || []).map(
-      (t) => `${t.role === 'user' ? session.visitorName || 'Visitor' : 'Vikash AI'}: ${t.text}`
-    );
+    const lines = (session.conversation || []).map((t) => {
+      if (t.type === 'new_chat' || t.role === 'system') {
+        const timeStr = t.ts
+          ? new Date(t.ts).toLocaleString([], {
+              day: 'numeric',
+              month: 'short',
+              hour: '2-digit',
+              minute: '2-digit'
+            })
+          : '';
+        return `--- New Chat Started${timeStr ? ` (${timeStr})` : ''} ---`;
+      }
+      return `${t.role === 'user' ? session.visitorName || 'Visitor' : 'Vikash AI'}: ${t.text}`;
+    });
     await onCopyText?.(session.sessionId, lines.join('\n\n'));
     onShowToast?.('Chat transcript copied!');
   };
@@ -727,6 +738,26 @@ export default function AdminModal({
                           </p>
                         ) : (
                           (selectedAdminSession.conversation || []).map((turn, idx) => {
+                            if (turn.type === 'new_chat' || turn.role === 'system') {
+                              const formattedTs = turn.ts
+                                ? new Date(turn.ts).toLocaleString([], {
+                                    day: 'numeric',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })
+                                : '';
+                              return (
+                                <div key={idx} className="flex items-center gap-3 py-2 select-none">
+                                  <div className="flex-1 h-px bg-neutral-200" />
+                                  <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200/90 text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                                    New Chat Started{formattedTs ? ` • ${formattedTs}` : ''}
+                                  </span>
+                                  <div className="flex-1 h-px bg-neutral-200" />
+                                </div>
+                              );
+                            }
+
                             const isUserTurn = turn.role === 'user';
                             const userImgs = Array.isArray(turn.images) ? turn.images : [];
                             const botImgUrl = turn.imageCard?.imageUrl || '';

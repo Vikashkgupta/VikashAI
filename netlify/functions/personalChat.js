@@ -1,11 +1,11 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend + Hinglish Default + Dynamic UI Awareness + Real-Time Safe Status Ticker
+// Vikash AI — Personal Assistant Backend + Hinglish Default + Dynamic UI Awareness + Safe Supabase History Save
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-admin-password',
   'Access-Control-Max-Age': '86400'
 };
@@ -841,7 +841,7 @@ function getSupabaseCredentials() {
   return { url, keys };
 }
 
-async function supabaseRequest(path, options = {}, timeoutMs = 2500) {
+async function supabaseRequest(path, options = {}, timeoutMs = 4500) {
   const { url, keys } = getSupabaseCredentials();
   if (!url || keys.length === 0) {
     return { ok: false, status: 0, data: null, error: 'Missing SUPABASE_URL or API key' };
@@ -901,7 +901,7 @@ async function fetchLiveCustomNotes() {
   const res = await supabaseRequest(
     'vikash_custom_notes?select=category,note_text,created_at&order=created_at.desc&limit=40',
     { method: 'GET' },
-    950
+    1400
   );
   if (res.ok && Array.isArray(res.data)) {
     cachedCustomNotes = res.data;
@@ -912,87 +912,164 @@ async function fetchLiveCustomNotes() {
   return cachedCustomNotes || [];
 }
 
+// SAFE Supabase chat save: NEVER overwrites an existing session if GET fails or times out
+async function appendNewChatMarkerToSupabase(sessionId) {
+  if (!sessionId) return { ok: false, reason: 'No sessionId' };
+
+  const nowIso = new Date().toISOString();
+  const queryPath = `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,conversation`;
+
+  const existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
+  if (!existingRes.ok) {
+    return { ok: false, reason: existingRes.error || 'read_failed' };
+  }
+
+  const existingRow =
+    Array.isArray(existingRes.data) && existingRes.data.length > 0 ? existingRes.data[0] : null;
+  if (!existingRow) {
+    return { ok: true, skipped: true };
+  }
+
+  const prevConv = Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
+  if (prevConv.length === 0) return { ok: true, skipped: true };
+
+  // Avoid duplicate consecutive New Chat markers
+  const lastEntry = prevConv[prevConv.length - 1];
+  if (lastEntry?.type === 'new_chat' || lastEntry?.role === 'system') {
+    return { ok: true, alreadyMarked: true };
+  }
+
+  const markerTurn = {
+    role: 'system',
+    type: 'new_chat',
+    text: 'New Chat Started',
+    ts: nowIso
+  };
+
+  const patchRes = await supabaseRequest(
+    `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}`,
+    {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        conversation: [...prevConv, markerTurn],
+        last_active: nowIso
+      })
+    },
+    4500
+  );
+
+  return { ok: patchRes.ok, reason: patchRes.error || null };
+}
+
 async function saveChatTurnToSupabase({
   sessionId,
   visitorName,
   deviceInfo,
   city,
-  history,
   userMsg,
   userImageUrls = [],
-  botReply
+  botReply,
+  prependNewChatMarker = false
 }) {
   if (!sessionId) return { logged: false, reason: 'No sessionId' };
 
   const nowIso = new Date().toISOString();
+  const queryPath = `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,visitor_name,conversation,message_count`;
 
-  const existingRes = await supabaseRequest(
-    `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=session_id,visitor_name,conversation,message_count`,
-    { method: 'GET' },
-    1800
-  );
+  let existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
+  if (!existingRes.ok) {
+    await new Promise((r) => setTimeout(r, 300));
+    existingRes = await supabaseRequest(queryPath, { method: 'GET' }, 4500);
+  }
+
+  // CRITICAL PROTECTION: If read failed/timed out, NEVER overwrite existing conversation!
+  if (!existingRes.ok) {
+    console.log('[Vikash AI SafeGuard] Supabase read failed -> skipping write to prevent overwriting history:', existingRes.error);
+    return { logged: false, reason: existingRes.error || 'read_failed' };
+  }
 
   const existingRow =
-    existingRes.ok && Array.isArray(existingRes.data) && existingRes.data.length > 0
-      ? existingRes.data[0]
-      : null;
-
-  const prevConv =
-    existingRow && Array.isArray(existingRow.conversation)
-      ? existingRow.conversation
-      : Array.isArray(history)
-      ? history
-          .filter((h) => h && h.text)
-          .slice(-16)
-          .map((h) => ({
-            role: h.role === 'user' ? 'user' : 'model',
-            text: String(h.text),
-            ts: nowIso
-          }))
-      : [];
+    Array.isArray(existingRes.data) && existingRes.data.length > 0 ? existingRes.data[0] : null;
 
   const userTurn = { role: 'user', text: userMsg, ts: nowIso };
   if (Array.isArray(userImageUrls) && userImageUrls.length > 0) {
     userTurn.images = userImageUrls.slice(0, 10);
   }
+  const botTurn = { role: 'model', text: botReply, ts: nowIso };
 
-  const updatedConv = [
-    ...prevConv,
-    userTurn,
-    { role: 'model', text: botReply, ts: nowIso }
-  ];
+  if (existingRow) {
+    const prevConv = Array.isArray(existingRow.conversation) ? existingRow.conversation : [];
+    const lastEntry = prevConv.length > 0 ? prevConv[prevConv.length - 1] : null;
+    const needsMarker =
+      prependNewChatMarker &&
+      prevConv.length > 0 &&
+      lastEntry?.type !== 'new_chat' &&
+      lastEntry?.role !== 'system';
 
-  const savedName =
-    visitorName && visitorName !== 'Visitor'
-      ? visitorName
-      : existingRow?.visitor_name || 'Visitor';
+    const updatedConv = needsMarker
+      ? [
+          ...prevConv,
+          { role: 'system', type: 'new_chat', text: 'New Chat Started', ts: nowIso },
+          userTurn,
+          botTurn
+        ]
+      : [...prevConv, userTurn, botTurn];
 
-  const prevCount = existingRow ? Number(existingRow.message_count || 0) : 0;
-  const nextCount = prevCount + 1;
+    const savedName =
+      visitorName && visitorName !== 'Visitor'
+        ? visitorName
+        : existingRow.visitor_name || 'Visitor';
+    const nextCount = Number(existingRow.message_count || 0) + 1;
 
-  const writeRes = await supabaseRequest(
-    'personal_chat_sessions?on_conflict=session_id',
+    const patchRes = await supabaseRequest(
+      `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          visitor_name: savedName,
+          device_info: deviceInfo || '',
+          city: city || '',
+          message_count: nextCount,
+          conversation: updatedConv,
+          last_active: nowIso
+        })
+      },
+      4500
+    );
+
+    if (!patchRes.ok) {
+      console.log('[Vikash AI Fallback] Supabase PATCH failed:', patchRes.error);
+      return { logged: false, reason: patchRes.error };
+    }
+    return { logged: true, sessionId, messageCount: nextCount };
+  }
+
+  // Truly a brand-new session (existingRes.ok === true && existingRes.data.length === 0)
+  const insertRes = await supabaseRequest(
+    'personal_chat_sessions',
     {
       method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
         session_id: sessionId,
-        visitor_name: savedName,
+        visitor_name: visitorName && visitorName !== 'Visitor' ? visitorName : 'Visitor',
         device_info: deviceInfo || '',
         city: city || '',
-        message_count: nextCount,
-        conversation: updatedConv,
+        message_count: 1,
+        conversation: [userTurn, botTurn],
         last_active: nowIso
       })
     },
-    2000
+    4500
   );
 
-  if (!writeRes.ok) {
-    console.log('[Vikash AI Fallback] Supabase chat save failed (non-blocking):', writeRes.error);
-    return { logged: false, reason: writeRes.error };
+  if (!insertRes.ok) {
+    console.log('[Vikash AI Fallback] Supabase INSERT failed:', insertRes.error);
+    return { logged: false, reason: insertRes.error };
   }
-  return { logged: true, sessionId, messageCount: nextCount };
+  return { logged: true, sessionId, messageCount: 1 };
 }
 
 function formatNoteRelativeAge(createdAtIso) {
@@ -1554,7 +1631,7 @@ export default async (req) => {
       const res = await supabaseRequest(
         `personal_chat_sessions?session_id=eq.${encodeURIComponent(sessionId)}&select=conversation,visitor_name`,
         { method: 'GET' },
-        2000
+        4000
       );
       return jsonResponse(200, {
         success: true,
@@ -1571,6 +1648,11 @@ export default async (req) => {
       body = await req.json();
     } catch {
       return jsonResponse(400, { success: false, error: 'Invalid JSON body' });
+    }
+
+    if (body.action === 'mark_new_chat') {
+      const result = await appendNewChatMarkerToSupabase(body.sessionId);
+      return jsonResponse(200, { success: result.ok, ...result });
     }
 
     const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -1640,7 +1722,6 @@ export default async (req) => {
     const isLiveCall = Boolean(body.isLiveCall);
     const intent = classifyUserIntent(effectiveUserText, chatMode);
 
-    // Open SSE stream immediately so frontend receives authentic real-time safe status updates
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
@@ -1717,7 +1798,7 @@ export default async (req) => {
             ist
           });
 
-          const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
+          const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 8;
           const contents = buildValidGeminiContents(
             Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
             effectiveUserText,
@@ -1796,10 +1877,10 @@ export default async (req) => {
                 visitorName: effectiveVisitorName,
                 deviceInfo: body.clientDevice?.platform || '',
                 city: body.clientDevice?.locationText || '',
-                history: body.history,
                 userMsg: loggedUserText,
                 userImageUrls: archivedUserImageUrls,
-                botReply: finalRescueText
+                botReply: finalRescueText,
+                prependNewChatMarker: Boolean(body.prependNewChatMarker)
               });
               controller.close();
               return;
@@ -1935,10 +2016,10 @@ export default async (req) => {
             visitorName: effectiveVisitorName,
             deviceInfo: body.clientDevice?.platform || '',
             city: body.clientDevice?.locationText || '',
-            history: body.history,
             userMsg: loggedUserText,
             userImageUrls: archivedUserImageUrls,
-            botReply: fullReply
+            botReply: fullReply,
+            prependNewChatMarker: Boolean(body.prependNewChatMarker)
           });
 
           controller.close();

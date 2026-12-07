@@ -1,5 +1,5 @@
 // File: src/App.jsx
-// Vikash AI — English/Roman Voice Recognition (en-IN), Clean English UI, Centered Welcome & Live Status Ticker
+// Vikash AI — Live Call Duplicate Guard, Sync Send Lock, English Voice (en-IN) & Live Status Ticker
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -133,6 +133,7 @@ export default function App() {
   const messagesRef = useRef(messages);
   const pendingImagesRef = useRef(pendingImages);
   const selectedVoiceRef = useRef(selectedVoice);
+  const isSendingRef = useRef(false);
   const chatScrollRef = useRef(null);
   const messagesEndRef = useRef(null);
   const inputTextareaRef = useRef(null);
@@ -154,12 +155,16 @@ export default function App() {
   const audioCacheRef = useRef(new Map());
   const speechStopFlagRef = useRef(false);
   const speechRecognitionRef = useRef(null);
+  const pendingNewChatMarkerRef = useRef(false);
 
   const liveCallActiveRef = useRef(false);
   const liveMutedRef = useRef(false);
+  const liveListeningRef = useRef(false);
   const liveRecognitionRef = useRef(null);
   const liveSilenceTimerRef = useRef(null);
+  const liveRestartTimerRef = useRef(null);
   const liveDraftTranscriptRef = useRef('');
+  const lastLiveSentRef = useRef({ text: '', ts: 0 });
   const liveAudioQueueRef = useRef([]);
   const liveQueuePlayingRef = useRef(false);
   const wakeLockRef = useRef(null);
@@ -182,7 +187,6 @@ export default function App() {
     } catch {}
   }, [selectedVoice]);
 
-  // Dynamically scan the live running app config & DOM controls (zero static hardcoding)
   const collectLiveAppSnapshot = () => {
     const uiControls = [];
     try {
@@ -300,22 +304,37 @@ export default function App() {
             setVisitorName(data.session.visitor_name);
           }
           if (!cancelled && Array.isArray(conv) && conv.length > 0) {
-            const restored = conv.map((t, i) => ({
-              id: `restored-${i}`,
-              sender: t.role === 'user' ? 'user' : 'bot',
-              text: String(t.text || ''),
-              userImages: Array.isArray(t.images) ? t.images : [],
-              imageCard: t.imageCard || null,
-              recommendedProjects: [],
-              actionButtons: [],
-              richPreviews: [],
-              showLeadCard: false,
-              isError: false,
-              isStreaming: false
-            }));
-            setMessages(restored);
-            setTimeout(() => scrollToBottom(false), 60);
-            return;
+            // Only restore turns AFTER the latest "new_chat" divider so user always sees only their latest chat
+            let lastNewChatIdx = -1;
+            for (let i = conv.length - 1; i >= 0; i -= 1) {
+              if (conv[i]?.type === 'new_chat' || conv[i]?.role === 'system') {
+                lastNewChatIdx = i;
+                break;
+              }
+            }
+
+            const visibleTurns = conv
+              .slice(lastNewChatIdx + 1)
+              .filter((t) => t && t.role !== 'system' && t.type !== 'new_chat');
+
+            if (visibleTurns.length > 0) {
+              const restored = visibleTurns.map((t, i) => ({
+                id: `restored-${i}`,
+                sender: t.role === 'user' ? 'user' : 'bot',
+                text: String(t.text || ''),
+                userImages: Array.isArray(t.images) ? t.images : [],
+                imageCard: t.imageCard || null,
+                recommendedProjects: [],
+                actionButtons: [],
+                richPreviews: [],
+                showLeadCard: false,
+                isError: false,
+                isStreaming: false
+              }));
+              setMessages(restored);
+              setTimeout(() => scrollToBottom(false), 60);
+              return;
+            }
           }
         }
       } catch {}
@@ -530,6 +549,7 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      stopVoiceTyping();
       stopSpeaking();
       stopLiveCall();
     };
@@ -765,36 +785,53 @@ export default function App() {
     const voiceKey = selectedVoiceRef.current;
     const chunks = splitTextIntoSpeechChunks(cleaned);
 
-    let nextFetchPromise =
-      chunks.length > 0 ? fetchAudioChunkBlobUrl(chunks[0], voiceKey, false) : null;
+    try {
+      let nextFetchPromise =
+        chunks.length > 0 ? fetchAudioChunkBlobUrl(chunks[0], voiceKey, false) : null;
 
-    for (let i = 0; i < chunks.length; i += 1) {
-      if (speechStopFlagRef.current) break;
-      const currentEntry = await nextFetchPromise;
-      if (speechStopFlagRef.current) break;
+      for (let i = 0; i < chunks.length; i += 1) {
+        if (speechStopFlagRef.current) break;
 
-      if (i + 1 < chunks.length) {
-        nextFetchPromise = fetchAudioChunkBlobUrl(chunks[i + 1], voiceKey, false);
+        const currentPromise = nextFetchPromise;
+        nextFetchPromise =
+          i + 1 < chunks.length ? fetchAudioChunkBlobUrl(chunks[i + 1], voiceKey, false) : null;
+
+        const entry = currentPromise ? await currentPromise : null;
+        if (speechStopFlagRef.current) break;
+
+        if (entry) {
+          await playAudioUrl(entry);
+        } else {
+          await speakWithBrowserFallback(chunks[i]);
+        }
       }
+    } finally {
+      setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+    }
+  };
 
-      if (currentEntry) {
-        await playAudioUrl(currentEntry);
-      } else {
-        await speakWithBrowserFallback(chunks[i]);
+  const stopVoiceTyping = () => {
+    if (speechRecognitionRef.current) {
+      const rec = speechRecognitionRef.current;
+      speechRecognitionRef.current = null;
+      try {
+        // Detach all handlers BEFORE aborting so no delayed onresult refills the input box after Send
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.abort();
+      } catch {
+        try {
+          rec.stop();
+        } catch {}
       }
     }
-
-    if (!speechStopFlagRef.current) {
-      setSpeakingMsgId(null);
-    }
+    setIsListening(false);
   };
 
   const handleToggleVoiceInput = () => {
     if (isListening) {
-      try {
-        speechRecognitionRef.current?.stop();
-      } catch {}
-      setIsListening(false);
+      stopVoiceTyping();
       return;
     }
 
@@ -805,6 +842,7 @@ export default function App() {
     }
 
     try {
+      stopVoiceTyping();
       const rec = new SpeechRecognition();
       rec.lang = 'en-IN';
       rec.interimResults = true;
@@ -814,21 +852,51 @@ export default function App() {
 
       const baseInput = input.trim();
       rec.onresult = (e) => {
+        if (speechRecognitionRef.current !== rec) return;
         let transcript = '';
         for (let i = 0; i < e.results.length; i += 1) {
           transcript += e.results[i][0].transcript;
         }
         setInput(baseInput ? `${baseInput} ${transcript.trim()}` : transcript.trim());
       };
-      rec.onerror = () => setIsListening(false);
-      rec.onend = () => setIsListening(false);
+      rec.onerror = () => {
+        if (speechRecognitionRef.current === rec) {
+          speechRecognitionRef.current = null;
+          setIsListening(false);
+        }
+      };
+      rec.onend = () => {
+        if (speechRecognitionRef.current === rec) {
+          speechRecognitionRef.current = null;
+          setIsListening(false);
+        }
+      };
       rec.start();
     } catch {
       setIsListening(false);
     }
   };
 
-  // ---------------- LIVE VOICE CALL ENGINE ----------------
+  // ---------------- LIVE VOICE CALL ENGINE (DUPLICATE-FREE) ----------------
+  const scheduleLiveRecognitionRestart = (delayMs = 280) => {
+    if (liveRestartTimerRef.current) {
+      clearTimeout(liveRestartTimerRef.current);
+      liveRestartTimerRef.current = null;
+    }
+    liveRestartTimerRef.current = setTimeout(() => {
+      liveRestartTimerRef.current = null;
+      if (
+        liveCallActiveRef.current &&
+        !liveMutedRef.current &&
+        !isSendingRef.current &&
+        !liveQueuePlayingRef.current &&
+        liveAudioQueueRef.current.length === 0
+      ) {
+        startLiveRecognition();
+      }
+    }, delayMs);
+  };
+
   const enqueueLiveSentence = (sentence) => {
     const cleaned = cleanTextForSpeech(sentence);
     if (!cleaned || !liveCallActiveRef.current) return;
@@ -841,6 +909,7 @@ export default function App() {
   const drainLiveAudioQueue = async () => {
     if (liveQueuePlayingRef.current || !liveCallActiveRef.current) return;
     liveQueuePlayingRef.current = true;
+    stopLiveRecognition();
     setLiveCallPhase('speaking');
 
     while (liveAudioQueueRef.current.length > 0 && liveCallActiveRef.current) {
@@ -856,30 +925,74 @@ export default function App() {
     }
 
     liveQueuePlayingRef.current = false;
-    if (liveCallActiveRef.current && !isBusy) {
+    if (liveCallActiveRef.current && !isSendingRef.current) {
       setLiveCallPhase('listening');
       if (!liveMutedRef.current) {
-        startLiveRecognition();
+        scheduleLiveRecognitionRestart(300);
       }
     }
   };
 
   const stopLiveRecognition = () => {
+    liveListeningRef.current = false;
     if (liveSilenceTimerRef.current) {
       clearTimeout(liveSilenceTimerRef.current);
       liveSilenceTimerRef.current = null;
     }
+    if (liveRestartTimerRef.current) {
+      clearTimeout(liveRestartTimerRef.current);
+      liveRestartTimerRef.current = null;
+    }
     if (liveRecognitionRef.current) {
-      try {
-        liveRecognitionRef.current.onend = null;
-        liveRecognitionRef.current.stop();
-      } catch {}
+      const rec = liveRecognitionRef.current;
       liveRecognitionRef.current = null;
+      try {
+        // Detach ALL handlers BEFORE stopping so Android/Brave never fires a late duplicate onresult
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.abort();
+      } catch {
+        try {
+          rec.stop();
+        } catch {}
+      }
     }
   };
 
+  const submitLiveTranscriptOnce = (rawTranscript) => {
+    const finalSpoken = String(rawTranscript || '').trim();
+    liveDraftTranscriptRef.current = '';
+    setLiveInterimText('');
+    stopLiveRecognition();
+
+    if (!finalSpoken || !liveCallActiveRef.current || isSendingRef.current) return;
+
+    const normalized = finalSpoken.toLowerCase().replace(/\s+/g, ' ');
+    const now = Date.now();
+    if (
+      lastLiveSentRef.current.text === normalized &&
+      now - lastLiveSentRef.current.ts < 2800
+    ) {
+      // Ignore accidental duplicate recognition burst
+      scheduleLiveRecognitionRestart(250);
+      return;
+    }
+
+    lastLiveSentRef.current = { text: normalized, ts: now };
+    setLiveCallPhase('thinking');
+    sendMessage(finalSpoken, false, { isLiveCall: true });
+  };
+
   const startLiveRecognition = () => {
-    if (!liveCallActiveRef.current || liveMutedRef.current) return;
+    if (
+      !liveCallActiveRef.current ||
+      liveMutedRef.current ||
+      isSendingRef.current ||
+      liveQueuePlayingRef.current
+    ) {
+      return;
+    }
     stopLiveRecognition();
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -895,12 +1008,22 @@ export default function App() {
       rec.continuous = true;
       rec.interimResults = true;
       liveRecognitionRef.current = rec;
+      liveListeningRef.current = true;
       liveDraftTranscriptRef.current = '';
       setLiveInterimText('');
       setLiveCallPhase('listening');
 
       rec.onresult = (e) => {
-        if (!liveCallActiveRef.current || liveMutedRef.current) return;
+        if (
+          !liveCallActiveRef.current ||
+          liveMutedRef.current ||
+          !liveListeningRef.current ||
+          isSendingRef.current ||
+          liveQueuePlayingRef.current ||
+          liveRecognitionRef.current !== rec
+        ) {
+          return;
+        }
         let fullText = '';
         for (let i = 0; i < e.results.length; i += 1) {
           fullText += e.results[i][0].transcript;
@@ -912,34 +1035,35 @@ export default function App() {
         if (liveSilenceTimerRef.current) clearTimeout(liveSilenceTimerRef.current);
         if (trimmed) {
           liveSilenceTimerRef.current = setTimeout(() => {
-            const finalSpoken = liveDraftTranscriptRef.current.trim();
-            if (finalSpoken && liveCallActiveRef.current) {
-              stopLiveRecognition();
-              setLiveInterimText('');
-              setLiveCallPhase('thinking');
-              sendMessage(finalSpoken, false, { isLiveCall: true });
-            }
-          }, 800);
+            if (!liveListeningRef.current || liveRecognitionRef.current !== rec) return;
+            submitLiveTranscriptOnce(liveDraftTranscriptRef.current);
+          }, 850);
         }
       };
 
       rec.onerror = () => {
-        if (liveCallActiveRef.current && !liveMutedRef.current && !liveQueuePlayingRef.current) {
-          setTimeout(() => {
-            if (liveCallActiveRef.current && !liveMutedRef.current && !liveQueuePlayingRef.current) {
-              startLiveRecognition();
-            }
-          }, 500);
+        if (
+          liveCallActiveRef.current &&
+          !liveMutedRef.current &&
+          liveListeningRef.current &&
+          !isSendingRef.current &&
+          !liveQueuePlayingRef.current &&
+          liveRecognitionRef.current === rec
+        ) {
+          scheduleLiveRecognitionRestart(500);
         }
       };
 
       rec.onend = () => {
-        if (liveCallActiveRef.current && !liveMutedRef.current && !liveQueuePlayingRef.current) {
-          setTimeout(() => {
-            if (liveCallActiveRef.current && !liveMutedRef.current && !liveQueuePlayingRef.current) {
-              startLiveRecognition();
-            }
-          }, 350);
+        if (
+          liveCallActiveRef.current &&
+          !liveMutedRef.current &&
+          liveListeningRef.current &&
+          !isSendingRef.current &&
+          !liveQueuePlayingRef.current &&
+          liveRecognitionRef.current === rec
+        ) {
+          scheduleLiveRecognitionRestart(350);
         }
       };
 
@@ -948,9 +1072,11 @@ export default function App() {
   };
 
   const startLiveCall = async () => {
+    stopVoiceTyping();
     stopSpeaking();
     liveCallActiveRef.current = true;
     liveMutedRef.current = false;
+    lastLiveSentRef.current = { text: '', ts: 0 };
     setIsLiveCallActive(true);
     setIsLiveMuted(false);
     setLiveCallPhase('listening');
@@ -968,6 +1094,8 @@ export default function App() {
   const stopLiveCall = () => {
     liveCallActiveRef.current = false;
     liveMutedRef.current = false;
+    isSendingRef.current = false;
+    liveDraftTranscriptRef.current = '';
     setIsLiveCallActive(false);
     setIsLiveMuted(false);
     setLiveInterimText('');
@@ -993,7 +1121,7 @@ export default function App() {
     if (nextMuted) {
       stopLiveRecognition();
       setLiveInterimText('');
-    } else if (!liveQueuePlayingRef.current) {
+    } else if (!liveQueuePlayingRef.current && !isSendingRef.current) {
       startLiveRecognition();
     }
   };
@@ -1006,18 +1134,16 @@ export default function App() {
           abortControllerRef.current.abort();
         } catch {}
       }
+      isSendingRef.current = false;
+      liveDraftTranscriptRef.current = '';
       setIsLoading(false);
       setThinkingStatus('');
       setStreamingMsgId(null);
       if (!liveMutedRef.current) {
-        startLiveRecognition();
+        scheduleLiveRecognitionRestart(180);
       }
     } else if (liveDraftTranscriptRef.current.trim()) {
-      const spoken = liveDraftTranscriptRef.current.trim();
-      stopLiveRecognition();
-      setLiveInterimText('');
-      setLiveCallPhase('thinking');
-      sendMessage(spoken, false, { isLiveCall: true });
+      submitLiveTranscriptOnce(liveDraftTranscriptRef.current);
     }
   };
 
@@ -1079,9 +1205,14 @@ export default function App() {
     skipUserBubble = false,
     referenceImgs = []
   ) => {
+    stopVoiceTyping();
     const trimmed = String(promptText || '').trim();
-    if (!trimmed || isBusy) return { ok: false };
+    if (!trimmed || isSendingRef.current || isBusy) return { ok: false };
 
+    const shouldPrependNewChatMarker = pendingNewChatMarkerRef.current;
+    pendingNewChatMarkerRef.current = false;
+
+    isSendingRef.current = true;
     const recentHistory = (messagesRef.current || [])
       .filter((m) => !m.isError && m.text)
       .slice(-4)
@@ -1206,6 +1337,7 @@ export default function App() {
                 userPrompt: trimmed,
                 userImageUrls: userArchiveRes?.urls || [],
                 botReplyText: botReplyText || `Web Image: ${finalCard.title}`,
+                prependNewChatMarker: shouldPrependNewChatMarker,
                 imageCard: {
                   mode: finalCard.mode,
                   title: finalCard.title,
@@ -1264,6 +1396,7 @@ export default function App() {
       );
       return { ok: false };
     } finally {
+      isSendingRef.current = false;
       setStreamingMsgId((cur) => (cur === botMsgId ? null : cur));
     }
   };
@@ -1275,22 +1408,36 @@ export default function App() {
         abortControllerRef.current.abort();
       } catch {}
     }
+    isSendingRef.current = false;
     setIsLoading(false);
     setThinkingStatus('');
     setStreamingMsgId(null);
   };
 
   const handleNewChat = () => {
+    stopVoiceTyping();
     stopSpeaking();
     stopLiveCall();
-    const newId = `VK-${Math.random().toString(36).slice(2, 8).toUpperCase()}-${Date.now()
-      .toString(36)
-      .slice(-4)
-      .toUpperCase()}`;
-    try {
-      localStorage.setItem('vikash_ai_session_id', newId);
-    } catch {}
-    setSessionId(newId);
+    isSendingRef.current = false;
+
+    // Keep the SAME sessionId so all chats from this user stay in ONE Supabase row
+    const hadPreviousMessages = (messagesRef.current || []).length > 0;
+    if (hadPreviousMessages) {
+      pendingNewChatMarkerRef.current = true;
+      fetch(API_ENDPOINTS.CHAT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_new_chat', sessionId })
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.success) {
+            pendingNewChatMarkerRef.current = false;
+          }
+        })
+        .catch(() => {});
+    }
+
     setPendingImages([]);
     setInput('');
     setThinkingStatus('');
@@ -1300,9 +1447,12 @@ export default function App() {
   };
 
   const sendMessage = async (textToSend, isRetry = false, options = {}) => {
+    // Stop voice typing IMMEDIATELY so clicking Send while speaking never leaves ghost text in the input box
+    stopVoiceTyping();
+
     const trimmed = String(textToSend || '').trim();
     const attachedImgs = !isRetry ? options.images || pendingImages : [];
-    if ((!trimmed && attachedImgs.length === 0) || (isBusy && !options.isLiveCall)) {
+    if ((!trimmed && attachedImgs.length === 0) || isSendingRef.current || isBusy) {
       return { ok: false };
     }
 
@@ -1331,6 +1481,9 @@ export default function App() {
       }
     }
 
+    isSendingRef.current = true;
+    const shouldPrependNewChatMarker = pendingNewChatMarkerRef.current;
+    pendingNewChatMarkerRef.current = false;
     scrollToBottom();
 
     if (!isRetry) {
@@ -1395,6 +1548,7 @@ export default function App() {
           visitorName,
           chatMode,
           isLiveCall: Boolean(options.isLiveCall),
+          prependNewChatMarker: shouldPrependNewChatMarker,
           message: trimmed,
           images:
             attachedImgs.length > 0
@@ -1512,11 +1666,6 @@ export default function App() {
         )
       );
 
-      if (options.isLiveCall && liveCallActiveRef.current && !liveQueuePlayingRef.current) {
-        setLiveCallPhase('listening');
-        if (!liveMutedRef.current) startLiveRecognition();
-      }
-
       return { ok: !isErr };
     } catch (err) {
       const wasAborted = err?.name === 'AbortError';
@@ -1548,19 +1697,27 @@ export default function App() {
           }
         ];
       });
-
-      if (options.isLiveCall && liveCallActiveRef.current) {
-        setLiveCallPhase('listening');
-        if (!liveMutedRef.current) startLiveRecognition();
-      }
       return { ok: false };
     } finally {
       clearTimeout(timeoutId);
+      isSendingRef.current = false;
       setIsLoading(false);
       setThinkingStatus('');
       setStreamingMsgId((cur) => (cur === botMsgId ? null : cur));
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
+      }
+
+      if (
+        options.isLiveCall &&
+        liveCallActiveRef.current &&
+        !liveQueuePlayingRef.current &&
+        liveAudioQueueRef.current.length === 0
+      ) {
+        setLiveCallPhase('listening');
+        if (!liveMutedRef.current) {
+          scheduleLiveRecognitionRestart(300);
+        }
       }
     }
   };
@@ -1783,8 +1940,9 @@ export default function App() {
                 <button
                   key={chip}
                   type="button"
+                  disabled={isBusy}
                   onClick={() => sendMessage(chip)}
-                  className="px-4 py-2 rounded-full bg-neutral-100 hover:bg-neutral-200/80 active:scale-95 text-neutral-700 text-xs sm:text-[13px] font-medium transition-all border border-neutral-200/60"
+                  className="px-4 py-2 rounded-full bg-neutral-100 hover:bg-neutral-200/80 active:scale-95 disabled:opacity-50 text-neutral-700 text-xs sm:text-[13px] font-medium transition-all border border-neutral-200/60"
                 >
                   {chip}
                 </button>
