@@ -1672,6 +1672,10 @@ async function openGeminiSSEStream(
 
       const errTxt = await res.text().catch(() => '');
       errors.push(`${modelName}[search=${withSearch}](${res.status}): ${errTxt.slice(0, 80)}`);
+      console.error(
+        `[Vikash AI Model Error] ${modelName} (search=${withSearch}) HTTP ${res.status}:`,
+        errTxt.slice(0, 220)
+      );
 
       if (res.status === 404) {
         notFoundModels.add(modelName);
@@ -1690,6 +1694,9 @@ async function openGeminiSSEStream(
       clearTimeout(timer);
       if (err?.name === 'AbortError') {
         errors.push(`${modelName}[search=${withSearch}]: timeout`);
+        console.error(`[Vikash AI Model Timeout] ${modelName} timed out after ${timeoutMs}ms`);
+      } else {
+        console.error(`[Vikash AI Model Exception] ${modelName}:`, err?.message || err);
       }
       failedThisTurn.add(modelName);
       if (cachedWorkingModel === modelName) cachedWorkingModel = null;
@@ -2313,37 +2320,21 @@ export default async (req) => {
 
           const richPreviews = !isLiveCall ? buildRichPreviewsForReply(fullReply, igData, fbData) : [];
 
+          if (lastFinishReason && lastFinishReason !== 'STOP') {
+            console.warn(
+              `[Vikash AI Cutoff Warning] model=${sseResult.modelUsed} | finishReason=${lastFinishReason} | chars=${fullReply.length}`
+            );
+          }
+
           sendEvent({
             type: 'done',
-            isError: false,
-            reply: fullReply,
-            modelUsed: sseResult.modelUsed,
-            finishReason: lastFinishReason || 'STOP',
-            intentUsed: intent,
-            detectedVisitorName: effectiveVisitorName,
-            recommendedProjects,
-            actionButtons,
-            richPreviews,
-            showLeadCard,
-            showResumeCard,
-            whatsappNumber: socialLinks.whatsappNumber,
-            quickFollowUps
+            isError: true,
+            debugError: streamErr?.message || 'Stream interrupted',
+            reply: 'Something went wrong, please try again.'
           });
-
-          await saveChatTurnToSupabase({
-            sessionId: body.sessionId,
-            visitorName: effectiveVisitorName,
-            deviceInfo: body.clientDevice?.platform || '',
-            city: effectiveVisitorCity,
-            userMsg: loggedUserText,
-            userImageUrls: archivedUserImageUrls,
-            botReply: fullReply,
-            prependNewChatMarker: Boolean(body.prependNewChatMarker)
-          });
-
           controller.close();
         } catch (streamErr) {
-          console.log('[Vikash AI Fallback] SSE stream interrupted mid-flight:', streamErr?.message || 'error');
+          console.error('[Vikash AI Stream Error] SSE stream interrupted mid-flight:', streamErr);
           sendEvent({
             type: 'done',
             isError: true,
