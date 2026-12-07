@@ -1,5 +1,5 @@
 // File: src/App.jsx
-// Vikash AI — Refined Modern AI UI + Photo-Guided Try-On / Image Generation Routing
+// Vikash AI — Centered Welcome Screen, Real-Time Slide-Up Thinking Status Ticker & Copy/Edit/Regenerate/Google Search Menu
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -32,13 +32,72 @@ import {
   detectRecallImageIntent
 } from './components/ImageWidgets';
 
+function ThinkingIndicator({ statusText = '' }) {
+  const [displayItem, setDisplayItem] = useState({ id: 0, text: statusText });
+  const [exitingItem, setExitingItem] = useState(null);
+  const counterRef = useRef(0);
+
+  useEffect(() => {
+    const next = String(statusText || '').trim();
+    if (!next || next === displayItem.text) return;
+
+    const prev = displayItem.text ? { ...displayItem } : null;
+    counterRef.current += 1;
+    setExitingItem(prev);
+    setDisplayItem({ id: counterRef.current, text: next });
+
+    if (prev) {
+      const t = setTimeout(() => {
+        setExitingItem((cur) => (cur && cur.id === prev.id ? null : cur));
+      }, 280);
+      return () => clearTimeout(t);
+    }
+  }, [statusText]);
+
+  return (
+    <div className="flex flex-col gap-1 select-none">
+      <span className="inline-flex items-baseline text-[14.5px] font-medium text-neutral-600">
+        <span>Thinking</span>
+        <span className="vk-think-dot-1">.</span>
+        <span className="vk-think-dot-2">.</span>
+        <span className="vk-think-dot-3">.</span>
+      </span>
+
+      {(displayItem.text || exitingItem?.text) && (
+        <div className="relative h-5 overflow-hidden min-w-[210px] max-w-[300px] sm:max-w-md">
+          {exitingItem?.text && (
+            <div
+              key={`out-${exitingItem.id}`}
+              className="vk-status-exit absolute inset-0 flex items-center gap-1.5 text-[12px] text-neutral-400 truncate"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-neutral-300 flex-shrink-0" />
+              <span className="truncate">{exitingItem.text}</span>
+            </div>
+          )}
+          {displayItem.text && (
+            <div
+              key={`in-${displayItem.id}`}
+              className="vk-status-enter absolute inset-0 flex items-center gap-1.5 text-[12px] text-neutral-400 truncate"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-neutral-400 animate-pulse flex-shrink-0" />
+              <span className="truncate">{displayItem.text}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [sessionId, setSessionId] = useState(() => getOrCreateSessionId());
   const [chatMode] = useState(() => getDetectedChatMode());
   const [visitorName, setVisitorName] = useState('Visitor');
   const [messages, setMessages] = useState([]);
+  const [welcomeGreeting, setWelcomeGreeting] = useState(APP_CONFIG.FALLBACK_WELCOME);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [thinkingStatus, setThinkingStatus] = useState('');
   const [streamingMsgId, setStreamingMsgId] = useState(null);
   const [quickFollowUps, setQuickFollowUps] = useState(INITIAL_CHIPS);
 
@@ -106,6 +165,7 @@ export default function App() {
   const wakeLockRef = useRef(null);
 
   const isBusy = isLoading || Boolean(streamingMsgId);
+  const isFreshChat = messages.length === 0 && !isBusy;
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -121,6 +181,42 @@ export default function App() {
       localStorage.setItem('vikash_ai_voice', selectedVoice);
     } catch {}
   }, [selectedVoice]);
+
+  // Dynamically scan the live running app config & DOM controls (zero static hardcoding)
+  const collectLiveAppSnapshot = () => {
+    const uiControls = [];
+    try {
+      document.querySelectorAll('[data-ui-control]').forEach((el) => {
+        uiControls.push({
+          name: el.getAttribute('data-ui-control') || '',
+          location: el.getAttribute('data-ui-location') || '',
+          color: el.getAttribute('data-ui-color') || '',
+          purpose: el.getAttribute('data-ui-purpose') || ''
+        });
+      });
+    } catch {}
+
+    return {
+      currentUrl: typeof window !== 'undefined' ? window.location.href : 'https://vikashaiai.netlify.app',
+      chatMode,
+      theme: 'Clean Light Theme (White background, light gray soft chips/bubbles, black/neutral-900 primary action buttons)',
+      avatarUrl: APP_CONFIG.AVATAR_URL,
+      maxAttachImages: MAX_ATTACH_IMAGES,
+      activeVoiceId: selectedVoiceRef.current,
+      voices: VOICE_OPTIONS.map((v) => ({ id: v.id, label: v.label, subtitle: v.subtitle })),
+      uiControls,
+      features: [
+        `Multi-Voice AI Audio (${VOICE_OPTIONS.length} selectable voices with Listen button under every reply)`,
+        'Hands-Free Live Voice Call Mode with animated Misty Orb & Tap-to-Interrupt',
+        'Voice Typing (Speech-to-Text mic inside input bar)',
+        `Multi-Image Vision Analysis (Upload up to ${MAX_ATTACH_IMAGES} images via Upload, Camera, Ctrl+V Paste, or Drag & Drop)`,
+        'Built-in HD Image Generation (FLUX.1 HD) + Photo-Guided Virtual Try-On + Interactive Paddle Bounce Mini-Game while generating',
+        'Fast Web Image Search (Wikimedia / Wikipedia HD maps & photos with source link)',
+        'Smart UI Boxes (Copyable Code Blocks, Ready-to-Copy cards, Step-by-Step Math boxes, Tables, Link Previews)',
+        'Long-press / Right-click on user messages to Copy, Edit, Regenerate, or Search directly on Google'
+      ]
+    };
+  };
 
   const showToast = (msg, durationMs = 2800) => {
     setToastMsg(String(msg || ''));
@@ -224,6 +320,7 @@ export default function App() {
         }
       } catch {}
 
+      // Fresh chat: keep messages empty so Centered Welcome Screen displays cleanly
       try {
         const wRes = await fetch(API_ENDPOINTS.CHAT, {
           method: 'POST',
@@ -231,38 +328,10 @@ export default function App() {
           body: JSON.stringify({ isWelcomeGreeting: true, chatMode })
         });
         const wData = wRes.ok ? await wRes.json() : null;
-        if (!cancelled) {
-          setMessages([
-            {
-              id: 'welcome-1',
-              sender: 'bot',
-              text: wData?.welcome || APP_CONFIG.FALLBACK_WELCOME,
-              recommendedProjects: [],
-              actionButtons: [],
-              richPreviews: [],
-              showLeadCard: false,
-              isError: false,
-              isStreaming: false
-            }
-          ]);
+        if (!cancelled && wData?.welcome) {
+          setWelcomeGreeting(wData.welcome);
         }
-      } catch {
-        if (!cancelled) {
-          setMessages([
-            {
-              id: 'welcome-1',
-              sender: 'bot',
-              text: APP_CONFIG.FALLBACK_WELCOME,
-              recommendedProjects: [],
-              actionButtons: [],
-              richPreviews: [],
-              showLeadCard: false,
-              isError: false,
-              isStreaming: false
-            }
-          ]);
-        }
-      }
+      } catch {}
     };
 
     initSession();
@@ -317,14 +386,14 @@ export default function App() {
     setShowAttachMenu(false);
     const files = Array.from(fileList || []).filter((f) => f && f.type?.startsWith('image/'));
     if (files.length === 0) {
-      showToast('कृपया सही इमेज फ़ाइल चुनें');
+      showToast('Please select a valid image file');
       return;
     }
 
     const currentCount = pendingImagesRef.current.length;
     const slotsLeft = MAX_ATTACH_IMAGES - currentCount;
     if (slotsLeft <= 0) {
-      showToast(`लिमिट पूरी हो गई — एक बार में अधिकतम ${MAX_ATTACH_IMAGES} इमेज ही अपलोड कर सकते हैं`, 3400);
+      showToast(`Limit full — ek baar mein max ${MAX_ATTACH_IMAGES} images hi upload kar sakte hain`, 3400);
       return;
     }
 
@@ -339,9 +408,9 @@ export default function App() {
       setPendingImages((prev) => [...prev, ...compressedList].slice(0, MAX_ATTACH_IMAGES));
       if (exceeded) {
         showToast(
-          `अधिकतम ${MAX_ATTACH_IMAGES} इमेज की लिमिट है — ${accepted.length} फोटो जोड़ी गईं, बाकी ${
+          `Max ${MAX_ATTACH_IMAGES} images limit hai — ${accepted.length} add ho gayi, baaki ${
             files.length - accepted.length
-          } हटा दी गईं`,
+          } skip kar di gayi`,
           3800
         );
       } else {
@@ -353,7 +422,7 @@ export default function App() {
       }
       setTimeout(() => inputTextareaRef.current?.focus(), 40);
     } catch {
-      showToast('कुछ इमेज लोड नहीं हो सकीं');
+      showToast('Kuch images load nahi ho saki');
     }
   };
 
@@ -435,7 +504,7 @@ export default function App() {
     setShowAttachMenu(false);
     try {
       if (!navigator.clipboard?.read) {
-        showToast('इमेज पेस्ट करने के लिए इनपुट बॉक्स में Ctrl+V या Paste दबाएँ');
+        showToast('Image paste karne ke liye input box mein Ctrl+V dabayein');
         inputTextareaRef.current?.focus();
         return;
       }
@@ -452,10 +521,10 @@ export default function App() {
       if (imageFiles.length > 0) {
         await handleImageFilesPicked(imageFiles);
       } else {
-        showToast('क्लिपबोर्ड में कोई इमेज नहीं मिली');
+        showToast('Clipboard mein koi image nahi mili');
       }
     } catch {
-      showToast('क्लिपबोर्ड अनुमति नहीं मिली — सीधे Ctrl+V करके पेस्ट करें');
+      showToast('Clipboard permission nahi mili — seedhe Ctrl+V karke paste karein');
       inputTextareaRef.current?.focus();
     }
   };
@@ -515,8 +584,8 @@ export default function App() {
 
   const openPromptMenuAt = (msg, clientX, clientY) => {
     if (!msg?.text) return;
-    const menuWidth = 152;
-    const menuHeight = 96;
+    const menuWidth = 176;
+    const menuHeight = 184;
     const x = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, clientX - menuWidth / 2));
     const y = Math.max(12, Math.min(window.innerHeight - menuHeight - 12, clientY - menuHeight - 14));
     if (navigator.vibrate) {
@@ -574,6 +643,21 @@ export default function App() {
         el.setSelectionRange(el.value.length, el.value.length);
       }
     }, 30);
+  };
+
+  const handleRegenerateFromMenu = () => {
+    if (!promptMenu?.text || isBusy) return;
+    const textToRegen = promptMenu.text;
+    setPromptMenu(null);
+    sendMessage(textToRegen, true);
+  };
+
+  const handleSearchGoogleFromMenu = () => {
+    if (!promptMenu?.text) return;
+    const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(promptMenu.text)}`;
+    setPromptMenu(null);
+    trackLinkClick('Google Search', googleUrl);
+    window.open(googleUrl, '_blank', 'noopener,noreferrer');
   };
 
   const speakWithBrowserFallback = (text) =>
@@ -717,7 +801,7 @@ export default function App() {
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast('Voice typing के लिए Chrome ब्राउज़र यूज़ करें');
+      showToast('Voice typing ke liye Chrome browser use karein');
       return;
     }
 
@@ -801,7 +885,7 @@ export default function App() {
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast('Live Call के लिए Chrome/Edge ब्राउज़र का उपयोग करें');
+      showToast('Live Call ke liye Chrome/Edge browser use karein');
       stopLiveCall();
       return;
     }
@@ -924,6 +1008,7 @@ export default function App() {
         } catch {}
       }
       setIsLoading(false);
+      setThinkingStatus('');
       setStreamingMsgId(null);
       if (!liveMutedRef.current) {
         startLiveRecognition();
@@ -954,7 +1039,7 @@ export default function App() {
         {
           id: 'b-' + Date.now(),
           sender: 'bot',
-          text: 'इस चैट में अभी कोई पुरानी जनरेट की गई इमेज नहीं मिली। आप बस बताइए कि कौन-सी इमेज बनवानी है, मैं अभी Full HD में जनरेट कर दूँगा!',
+          text: 'Is chat mein abhi koi purani generated image nahi mili. Aap bas bataiye kaunsi image banwani hai, main abhi Full HD mein generate kar doonga!',
           recommendedProjects: [],
           actionButtons: [],
           richPreviews: [],
@@ -977,9 +1062,9 @@ export default function App() {
         sender: 'bot',
         text: isArchived
           ? hasMultiple
-            ? 'मेरी हिस्ट्री में यह सबसे ताज़ा इमेज मिली है (लो-क्वालिटी प्रीव्यू)। क्या आप इसी इमेज की बात कर रहे हैं? अगर हाँ, तो नीचे क्लिक करें — मैं इसे अभी Full HD में रीजेनरेट कर दूँगा!'
-            : 'मेरे पास अभी इसका लो-क्वालिटी प्रीव्यू ही सेव है। क्या यही वाली इमेज चाहिए? कन्फ़र्म करें तो मैं इसे अभी Full HD में दोबारा बना दूँ!'
-          : 'यह रही आपकी पिछली HD इमेज — आप इसे सीधे Full View में देख सकते हैं या HD में डाउनलोड कर सकते हैं:',
+            ? 'Meri history mein yeh sabse latest image mili hai (low-quality preview). Kya aap isi image ki baat kar rahe hain? Agar haan, toh neeche click karein — main ise abhi Full HD mein regenerate kar doonga!'
+            : 'Mere paas abhi iska low-quality preview hi save hai. Kya yahi wali image chahiye? Confirm karein toh main ise abhi Full HD mein dobara bana doon!'
+          : 'Yeh rahi aapki pichli HD image — aap ise Full View mein dekh sakte hain ya HD mein download kar sakte hain:',
         imageCard: { ...latestCard },
         recommendedProjects: [],
         actionButtons: [],
@@ -1086,7 +1171,7 @@ export default function App() {
           isArchived: false
         };
 
-        const botReplyText = data.mode === 'ai' ? 'यह रही आपकी HD इमेज:' : '';
+        const botReplyText = data.mode === 'ai' ? 'Yeh rahi aapki HD image:' : '';
 
         setMessages((prev) =>
           prev.map((m) =>
@@ -1153,8 +1238,8 @@ export default function App() {
                   error:
                     data?.error ||
                     (mode === 'search'
-                      ? 'इस विषय की साफ़ वेब इमेज नहीं मिल सकी। क्या आप चाहते हैं कि मैं इसे AI से खुद बना दूँ?'
-                      : 'इमेज जनरेट नहीं हो सकी। कृपया एक बार फिर कोशिश करें।'),
+                      ? 'Is topic ki clear web image nahi mil saki. Kya aap chahte hain ki main ise AI se khud bana doon?'
+                      : 'Image generate nahi ho saki. Please ek baar phir try karein.'),
                   originalPrompt: trimmed
                 },
                 isStreaming: false
@@ -1173,7 +1258,7 @@ export default function App() {
                 imageCard: {
                   loading: false,
                   mode,
-                  error: 'नेटवर्क एरर के कारण इमेज लोड नहीं हो सकी। कृपया फिर से प्रयास करें।',
+                  error: 'Network error ki wajah se image load nahi ho saki. Please phir se try karein.',
                   originalPrompt: trimmed
                 },
                 isStreaming: false
@@ -1195,6 +1280,7 @@ export default function App() {
       } catch {}
     }
     setIsLoading(false);
+    setThinkingStatus('');
     setStreamingMsgId(null);
   };
 
@@ -1211,20 +1297,9 @@ export default function App() {
     setSessionId(newId);
     setPendingImages([]);
     setInput('');
+    setThinkingStatus('');
     setQuickFollowUps(INITIAL_CHIPS);
-    setMessages([
-      {
-        id: 'welcome-' + Date.now(),
-        sender: 'bot',
-        text: APP_CONFIG.FALLBACK_WELCOME,
-        recommendedProjects: [],
-        actionButtons: [],
-        richPreviews: [],
-        showLeadCard: false,
-        isError: false,
-        isStreaming: false
-      }
-    ]);
+    setMessages([]);
     showToast('New chat started');
   };
 
@@ -1235,7 +1310,6 @@ export default function App() {
       return { ok: false };
     }
 
-    // 1. Photo-guided Try-On / Generation (user attached shirt/photo + asked to generate/wear it)
     if (
       attachedImgs.length > 0 &&
       !options.isLiveCall &&
@@ -1245,7 +1319,6 @@ export default function App() {
       return runImageEngineFlow(trimmed, 'generate', false, attachedImgs);
     }
 
-    // 2. Recall previous image
     if (
       attachedImgs.length === 0 &&
       !options.isLiveCall &&
@@ -1255,7 +1328,6 @@ export default function App() {
       return handleRecallPreviousImage(trimmed);
     }
 
-    // 3. Text-only Image Search or Generation
     if (attachedImgs.length === 0 && !options.isLiveCall && !isRetry) {
       const detectedImageMode = detectImageIntent(trimmed);
       if (detectedImageMode) {
@@ -1282,12 +1354,17 @@ export default function App() {
     }
 
     setIsLoading(true);
+    setThinkingStatus(
+      attachedImgs.length > 0 ? 'Preparing your image(s)...' : 'Starting up...'
+    );
     const botMsgId = 'b-' + Date.now();
     const controller = new AbortController();
     abortControllerRef.current = controller;
     const timeoutId = setTimeout(() => controller.abort(), 35000);
 
     try {
+      const liveAppContext = collectLiveAppSnapshot();
+
       const [clientDevice, archiveRes] = await Promise.all([
         getDeviceContext(cachedGeoStr),
         attachedImgs.length > 0
@@ -1330,6 +1407,7 @@ export default function App() {
           userImageUrls: archiveRes?.urls || [],
           history: historyPayload,
           clientDevice,
+          appContext: liveAppContext,
           customKnowledge: VIKASH_CUSTOM_KNOWLEDGE
         })
       });
@@ -1364,7 +1442,10 @@ export default function App() {
 
       const handleSsePayload = (obj) => {
         if (!obj) return;
-        if (obj.type === 'delta' && obj.text) {
+        if (obj.type === 'status' && obj.text) {
+          setThinkingStatus(String(obj.text));
+        } else if (obj.type === 'delta' && obj.text) {
+          if (!accumulatedText) setThinkingStatus('');
           accumulatedText += obj.text;
           setMessages((prev) =>
             prev.map((m) => (m.id === botMsgId ? { ...m, text: accumulatedText } : m))
@@ -1480,6 +1561,7 @@ export default function App() {
     } finally {
       clearTimeout(timeoutId);
       setIsLoading(false);
+      setThinkingStatus('');
       setStreamingMsgId((cur) => (cur === botMsgId ? null : cur));
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -1494,6 +1576,36 @@ export default function App() {
 
   return (
     <div className="relative h-[100dvh] w-full flex flex-col bg-white overflow-hidden">
+      <style>{`
+        @keyframes vkThinkDot1 {
+          0%, 74.9% { opacity: 1; }
+          75%, 100% { opacity: 0; }
+        }
+        @keyframes vkThinkDot2 {
+          0%, 24.9% { opacity: 0; }
+          25%, 74.9% { opacity: 1; }
+          75%, 100% { opacity: 0; }
+        }
+        @keyframes vkThinkDot3 {
+          0%, 49.9% { opacity: 0; }
+          50%, 74.9% { opacity: 1; }
+          75%, 100% { opacity: 0; }
+        }
+        @keyframes vkStatusSlideIn {
+          0% { opacity: 0; transform: translateY(10px); }
+          100% { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes vkStatusSlideOut {
+          0% { opacity: 1; transform: translateY(0); }
+          100% { opacity: 0; transform: translateY(-10px); }
+        }
+        .vk-think-dot-1 { animation: vkThinkDot1 1.4s infinite linear; }
+        .vk-think-dot-2 { animation: vkThinkDot2 1.4s infinite linear; }
+        .vk-think-dot-3 { animation: vkThinkDot3 1.4s infinite linear; }
+        .vk-status-enter { animation: vkStatusSlideIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+        .vk-status-exit { animation: vkStatusSlideOut 0.24s cubic-bezier(0.4, 0, 1, 1) forwards; }
+      `}</style>
+
       {/* Drag & Drop Full-Screen Overlay */}
       {isDraggingFile && (
         <div className="fixed inset-0 z-[65] bg-neutral-900/45 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none">
@@ -1508,9 +1620,9 @@ export default function App() {
                 />
               </svg>
             </div>
-            <div className="text-sm font-semibold text-neutral-900">यहाँ इमेज ड्रॉप करें</div>
+            <div className="text-sm font-semibold text-neutral-900">Yahan images drop karein</div>
             <div className="text-xs text-neutral-500">
-              अधिकतम {MAX_ATTACH_IMAGES} फोटो एक साथ अपलोड कर सकते हैं
+              Max {MAX_ATTACH_IMAGES} photos ek saath upload kar sakte hain
             </div>
           </div>
         </div>
@@ -1528,6 +1640,10 @@ export default function App() {
         <button
           type="button"
           onClick={handleSecretLogoTap}
+          data-ui-control="Vikash AI Avatar & Header Logo"
+          data-ui-location="Top-left of the header bar"
+          data-ui-color="Circular profile photo (loaded from GitHub avatar URL) with dark neutral ring"
+          data-ui-purpose="Shows Vikash AI branding (secretly opens Admin Dashboard on 10 quick taps)"
           className="flex items-center gap-2.5 min-w-0 text-left focus:outline-none select-none"
         >
           <div className="w-8 h-8 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200/80 shadow-2xs">
@@ -1552,11 +1668,15 @@ export default function App() {
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-2 flex-shrink-0">
           <div ref={voiceMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setShowVoiceMenu((prev) => !prev)}
+              data-ui-control="AI Voice Selector (Sound Icon)"
+              data-ui-location="Top-right of the header bar, right next to New Chat"
+              data-ui-color="Light gray circular button (turns black when menu is open)"
+              data-ui-purpose={`Switch between ${VOICE_OPTIONS.length} AI voices (currently: ${activeVoiceObj.label})`}
               className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                 showVoiceMenu
                   ? 'bg-neutral-900 text-white'
@@ -1614,18 +1734,23 @@ export default function App() {
           <button
             type="button"
             onClick={handleNewChat}
-            className="w-9 h-9 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-700 flex items-center justify-center transition-colors"
+            data-ui-control="New Chat Button"
+            data-ui-location="Top-right corner of the header bar"
+            data-ui-color="Light gray rounded pill button with dark gray text and compose icon"
+            data-ui-purpose="Starts a fresh chat session with a new session ID"
+            className="h-9 px-3 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             title="New Chat"
             aria-label="New Chat"
           >
-            <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 strokeWidth="2"
-                d="M12 4v16m8-8H4"
+                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
               />
             </svg>
+            <span>New Chat</span>
           </button>
         </div>
       </header>
@@ -1634,285 +1759,311 @@ export default function App() {
       <main
         ref={chatScrollRef}
         onScroll={handleChatScroll}
-        className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4"
+        className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 flex flex-col"
       >
-        <div className="max-w-3xl mx-auto space-y-5 pb-4">
-          {messages.map((msg) => {
-            const isUser = msg.sender === 'user';
+        {isFreshChat ? (
+          /* Centered Modern Welcome Screen (Disappears as soon as user starts chatting) */
+          <div className="flex-1 flex flex-col items-center justify-center text-center max-w-xl mx-auto px-2 pb-10 space-y-5">
+            <div className="w-14 h-14 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center ring-4 ring-neutral-100 shadow-sm">
+              {!avatarError ? (
+                <img
+                  src={APP_CONFIG.AVATAR_URL}
+                  alt="Vikash AI"
+                  onError={() => setAvatarError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="text-lg font-bold text-white">V</span>
+              )}
+            </div>
 
-            if (isUser) {
+            <div className="space-y-1.5">
+              <h1 className="text-lg sm:text-xl font-semibold text-neutral-900 tracking-tight leading-snug">
+                {welcomeGreeting}
+              </h1>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {quickFollowUps.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => sendMessage(chip)}
+                  className="px-4 py-2 rounded-full bg-neutral-100 hover:bg-neutral-200/80 active:scale-95 text-neutral-700 text-xs sm:text-[13px] font-medium transition-all border border-neutral-200/60"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="w-full max-w-3xl mx-auto space-y-5 pb-4">
+            {messages.map((msg) => {
+              const isUser = msg.sender === 'user';
+
+              if (isUser) {
+                return (
+                  <div key={msg.id} className="flex justify-end">
+                    <div
+                      onTouchStart={(e) => handleUserMsgTouchStart(e, msg)}
+                      onTouchMove={handleUserMsgTouchMove}
+                      onTouchEnd={handleUserMsgTouchEnd}
+                      onTouchCancel={handleUserMsgTouchEnd}
+                      onContextMenu={(e) => handleUserMsgContextMenu(e, msg)}
+                      className={`max-w-[85%] sm:max-w-[75%] bg-neutral-100 rounded-[22px] px-4 py-2.5 text-[14.5px] leading-relaxed text-neutral-900 select-none sm:select-text transition-all space-y-2 ${
+                        promptMenu?.msgId === msg.id
+                          ? 'ring-2 ring-neutral-900/15 bg-neutral-200/75 scale-[0.985]'
+                          : ''
+                      }`}
+                    >
+                      {Array.isArray(msg.userImages) && msg.userImages.length > 0 && (
+                        <div
+                          className={`grid gap-1.5 ${
+                            msg.userImages.length === 1
+                              ? 'grid-cols-1'
+                              : msg.userImages.length === 2
+                              ? 'grid-cols-2'
+                              : 'grid-cols-3'
+                          }`}
+                        >
+                          {msg.userImages.map((imgSrc, imgIdx) => (
+                            <img
+                              key={imgIdx}
+                              src={imgSrc}
+                              alt={`Uploaded ${imgIdx + 1}`}
+                              onClick={() =>
+                                setLightboxImage({
+                                  url: imgSrc,
+                                  title: msg.text || `Uploaded Image ${imgIdx + 1}`,
+                                  filename: `uploaded-image-${imgIdx + 1}.jpg`
+                                })
+                              }
+                              className={`${
+                                msg.userImages.length === 1 ? 'max-h-60 w-auto' : 'h-24 w-full'
+                              } rounded-2xl object-cover cursor-zoom-in border border-neutral-200/80`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {msg.text && <FormattedMessage text={msg.text} />}
+                    </div>
+                  </div>
+                );
+              }
+
               return (
-                <div key={msg.id} className="flex justify-end">
-                  <div
-                    onTouchStart={(e) => handleUserMsgTouchStart(e, msg)}
-                    onTouchMove={handleUserMsgTouchMove}
-                    onTouchEnd={handleUserMsgTouchEnd}
-                    onTouchCancel={handleUserMsgTouchEnd}
-                    onContextMenu={(e) => handleUserMsgContextMenu(e, msg)}
-                    className={`max-w-[85%] sm:max-w-[75%] bg-neutral-100 rounded-[22px] px-4 py-2.5 text-[14.5px] leading-relaxed text-neutral-900 select-none sm:select-text transition-all space-y-2 ${
-                      promptMenu?.msgId === msg.id
-                        ? 'ring-2 ring-neutral-900/15 bg-neutral-200/75 scale-[0.985]'
-                        : ''
-                    }`}
-                  >
-                    {Array.isArray(msg.userImages) && msg.userImages.length > 0 && (
-                      <div
-                        className={`grid gap-1.5 ${
-                          msg.userImages.length === 1
-                            ? 'grid-cols-1'
-                            : msg.userImages.length === 2
-                            ? 'grid-cols-2'
-                            : 'grid-cols-3'
-                        }`}
-                      >
-                        {msg.userImages.map((imgSrc, imgIdx) => (
-                          <img
-                            key={imgIdx}
-                            src={imgSrc}
-                            alt={`Uploaded ${imgIdx + 1}`}
-                            onClick={() =>
-                              setLightboxImage({
-                                url: imgSrc,
-                                title: msg.text || `Uploaded Image ${imgIdx + 1}`,
-                                filename: `uploaded-image-${imgIdx + 1}.jpg`
-                              })
-                            }
-                            className={`${
-                              msg.userImages.length === 1 ? 'max-h-60 w-auto' : 'h-24 w-full'
-                            } rounded-2xl object-cover cursor-zoom-in border border-neutral-200/80`}
-                          />
+                <div key={msg.id} className="flex items-start gap-2.5 sm:gap-3">
+                  <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80">
+                    {!avatarError ? (
+                      <img
+                        src={APP_CONFIG.AVATAR_URL}
+                        alt="Vikash AI"
+                        onError={() => setAvatarError(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-[11px] font-bold text-white">V</span>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-2.5 text-[14.5px] text-neutral-900">
+                    {msg.isStreaming && !msg.text && !msg.imageCard ? (
+                      <div className="pt-0.5">
+                        <ThinkingIndicator statusText={thinkingStatus} />
+                      </div>
+                    ) : (
+                      msg.text && <FormattedMessage text={msg.text} />
+                    )}
+
+                    {msg.imageCard && (
+                      <ChatImageCard
+                        imageCard={msg.imageCard}
+                        disabled={isBusy}
+                        onOpenLightbox={(imgObj) => setLightboxImage(imgObj)}
+                        onGenerateWithAI={(origPrompt) =>
+                          runImageEngineFlow(origPrompt, 'generate', true)
+                        }
+                      />
+                    )}
+
+                    {Array.isArray(msg.recommendedProjects) && msg.recommendedProjects.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        {msg.recommendedProjects.map((proj) => (
+                          <div
+                            key={proj.id || proj.name}
+                            className="p-3 rounded-2xl bg-neutral-50 border border-neutral-200/90 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-neutral-900 truncate">
+                                {proj.name}
+                              </span>
+                              {proj.stars > 0 && (
+                                <span className="text-[10.5px] text-neutral-500 flex-shrink-0">
+                                  ★ {proj.stars}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11.5px] text-neutral-600 line-clamp-2 leading-snug">
+                              {proj.description}
+                            </p>
+                            <div className="flex items-center gap-2 pt-1">
+                              {proj.githubUrl && (
+                                <a
+                                  href={proj.githubUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => trackLinkClick(proj.name, proj.githubUrl)}
+                                  className="text-[11px] font-medium text-neutral-800 hover:underline"
+                                >
+                                  GitHub ↗
+                                </a>
+                              )}
+                              {proj.liveUrl && (
+                                <a
+                                  href={proj.liveUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => trackLinkClick(`${proj.name} Live`, proj.liveUrl)}
+                                  className="text-[11px] font-medium text-blue-600 hover:underline"
+                                >
+                                  Live Demo ↗
+                                </a>
+                              )}
+                            </div>
+                          </div>
                         ))}
                       </div>
                     )}
-                    {msg.text && <FormattedMessage text={msg.text} />}
+
+                    {Array.isArray(msg.actionButtons) && msg.actionButtons.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-0.5">
+                        {msg.actionButtons.map((btn, idx) => (
+                          <a
+                            key={idx}
+                            href={btn.href}
+                            target={btn.type === 'CALL' ? undefined : '_blank'}
+                            rel={btn.type === 'CALL' ? undefined : 'noopener noreferrer'}
+                            onClick={() => trackLinkClick(btn.label, btn.href)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium transition-colors"
+                          >
+                            <ActionChipIcon type={btn.type} />
+                            <span>{btn.label}</span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+
+                    {!msg.isStreaming && msg.text && (
+                      <LinkPreviewList
+                        text={msg.text}
+                        richPreviews={msg.richPreviews}
+                        recommendedProjects={msg.recommendedProjects}
+                        onLinkClick={trackLinkClick}
+                      />
+                    )}
+
+                    {msg.showLeadCard && !msg.isStreaming && (
+                      <ConnectLeadCard
+                        whatsappNumber={msg.whatsappNumber}
+                        defaultName={visitorName}
+                        onSubmitted={(url, purpose) => trackLinkClick(`WhatsApp: ${purpose}`, url)}
+                      />
+                    )}
+
+                    {msg.isError && msg.retryPrompt && (
+                      <button
+                        type="button"
+                        onClick={() => sendMessage(msg.retryPrompt, true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium transition-colors"
+                      >
+                        Try Again ↻
+                      </button>
+                    )}
+
+                    {!msg.isStreaming && !msg.isError && msg.text && !msg.imageCard && (
+                      <div className="flex items-center gap-1 pt-0.5 text-neutral-400">
+                        <button
+                          type="button"
+                          onClick={() => handleSpeakMessage(msg.id, msg.text)}
+                          className={`p-1.5 rounded-lg hover:bg-neutral-100 transition-colors ${
+                            speakingMsgId === msg.id ? 'text-blue-600 bg-blue-50' : 'hover:text-neutral-700'
+                          }`}
+                          title={speakingMsgId === msg.id ? 'Stop Speaking' : 'Listen'}
+                          aria-label={speakingMsgId === msg.id ? 'Stop Speaking' : 'Listen'}
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            {speakingMsgId === msg.id ? (
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="2"
+                                d="M21 12a9 9 0 11-18 0 9 9 0 0118 0zM9 10h6v4H9v-4z"
+                              />
+                            ) : (
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="1.9"
+                                d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"
+                              />
+                            )}
+                          </svg>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(msg.id, msg.text)}
+                          className="p-1.5 rounded-lg hover:bg-neutral-100 hover:text-neutral-700 transition-colors"
+                          title="Copy"
+                          aria-label="Copy"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <svg className="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M5 13l4 4L19 7" />
+                            </svg>
+                          ) : (
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="1.9"
+                                d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
+                              />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
-            }
+            })}
 
-            return (
-              <div key={msg.id} className="flex items-start gap-2.5 sm:gap-3">
+            {isLoading && (
+              <div className="flex items-start gap-2.5 sm:gap-3">
                 <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80">
                   {!avatarError ? (
                     <img
                       src={APP_CONFIG.AVATAR_URL}
                       alt="Vikash AI"
-                      onError={() => setAvatarError(true)}
                       className="w-full h-full object-cover"
                     />
                   ) : (
                     <span className="text-[11px] font-bold text-white">V</span>
                   )}
                 </div>
-
-                <div className="min-w-0 flex-1 space-y-2.5 text-[14.5px] text-neutral-900">
-                  {msg.text && <FormattedMessage text={msg.text} />}
-
-                  {msg.imageCard && (
-                    <ChatImageCard
-                      imageCard={msg.imageCard}
-                      disabled={isBusy}
-                      onOpenLightbox={(imgObj) => setLightboxImage(imgObj)}
-                      onGenerateWithAI={(origPrompt) =>
-                        runImageEngineFlow(origPrompt, 'generate', true)
-                      }
-                    />
-                  )}
-
-                  {Array.isArray(msg.recommendedProjects) && msg.recommendedProjects.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                      {msg.recommendedProjects.map((proj) => (
-                        <div
-                          key={proj.id || proj.name}
-                          className="p-3 rounded-2xl bg-neutral-50 border border-neutral-200/90 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-neutral-900 truncate">
-                              {proj.name}
-                            </span>
-                            {proj.stars > 0 && (
-                              <span className="text-[10.5px] text-neutral-500 flex-shrink-0">
-                                ★ {proj.stars}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11.5px] text-neutral-600 line-clamp-2 leading-snug">
-                            {proj.description}
-                          </p>
-                          <div className="flex items-center gap-2 pt-1">
-                            {proj.githubUrl && (
-                              <a
-                                href={proj.githubUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={() => trackLinkClick(proj.name, proj.githubUrl)}
-                                className="text-[11px] font-medium text-neutral-800 hover:underline"
-                              >
-                                GitHub ↗
-                              </a>
-                            )}
-                            {proj.liveUrl && (
-                              <a
-                                href={proj.liveUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={() => trackLinkClick(`${proj.name} Live`, proj.liveUrl)}
-                                className="text-[11px] font-medium text-blue-600 hover:underline"
-                              >
-                                Live Demo ↗
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {Array.isArray(msg.actionButtons) && msg.actionButtons.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-0.5">
-                      {msg.actionButtons.map((btn, idx) => (
-                        <a
-                          key={idx}
-                          href={btn.href}
-                          target={btn.type === 'CALL' ? undefined : '_blank'}
-                          rel={btn.type === 'CALL' ? undefined : 'noopener noreferrer'}
-                          onClick={() => trackLinkClick(btn.label, btn.href)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium transition-colors"
-                        >
-                          <ActionChipIcon type={btn.type} />
-                          <span>{btn.label}</span>
-                        </a>
-                      ))}
-                    </div>
-                  )}
-
-                  {!msg.isStreaming && msg.text && (
-                    <LinkPreviewList
-                      text={msg.text}
-                      richPreviews={msg.richPreviews}
-                      recommendedProjects={msg.recommendedProjects}
-                      onLinkClick={trackLinkClick}
-                    />
-                  )}
-
-                  {msg.showLeadCard && !msg.isStreaming && (
-                    <ConnectLeadCard
-                      whatsappNumber={msg.whatsappNumber}
-                      defaultName={visitorName}
-                      onSubmitted={(url, purpose) => trackLinkClick(`WhatsApp: ${purpose}`, url)}
-                    />
-                  )}
-
-                  {msg.isError && msg.retryPrompt && (
-                    <button
-                      type="button"
-                      onClick={() => sendMessage(msg.retryPrompt, true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium transition-colors"
-                    >
-                      Try Again ↻
-                    </button>
-                  )}
-
-                  {!msg.isStreaming && !msg.isError && msg.text && !msg.imageCard && (
-                    <div className="flex items-center gap-1 pt-0.5 text-neutral-400">
-                      <button
-                        type="button"
-                        onClick={() => handleSpeakMessage(msg.id, msg.text)}
-                        className={`p-1.5 rounded-lg hover:bg-neutral-100 transition-colors ${
-                          speakingMsgId === msg.id ? 'text-blue-600 bg-blue-50' : 'hover:text-neutral-700'
-                        }`}
-                        title={speakingMsgId === msg.id ? 'Stop Speaking' : 'Listen'}
-                        aria-label={speakingMsgId === msg.id ? 'Stop Speaking' : 'Listen'}
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          {speakingMsgId === msg.id ? (
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth="2"
-                              d="M21 12a9 9 0 11-18 0 9 9 0 0118 0zM9 10h6v4H9v-4z"
-                            />
-                          ) : (
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth="1.9"
-                              d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"
-                            />
-                          )}
-                        </svg>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleCopyMessage(msg.id, msg.text)}
-                        className="p-1.5 rounded-lg hover:bg-neutral-100 hover:text-neutral-700 transition-colors"
-                        title="Copy"
-                        aria-label="Copy"
-                      >
-                        {copiedMsgId === msg.id ? (
-                          <svg className="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" d="M5 13l4 4L19 7" />
-                          </svg>
-                        ) : (
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth="1.9"
-                              d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-                            />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                  )}
+                <div className="pt-0.5">
+                  <ThinkingIndicator statusText={thinkingStatus} />
                 </div>
               </div>
-            );
-          })}
+            )}
 
-          {messages.length <= 1 && !isBusy && (
-            <div className="flex flex-wrap gap-2 pl-9 sm:pl-10 pt-1">
-              {quickFollowUps.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => sendMessage(chip)}
-                  className="px-3.5 py-1.5 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-700 text-xs font-medium transition-colors"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {isLoading && (
-            <div className="flex items-center gap-3">
-              <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200/80">
-                {!avatarError ? (
-                  <img
-                    src={APP_CONFIG.AVATAR_URL}
-                    alt="Vikash AI"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-[11px] font-bold text-white">V</span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 py-2">
-                <span className="w-2 h-2 rounded-full bg-neutral-400 animate-bounce [animation-delay:-0.3s]" />
-                <span className="w-2 h-2 rounded-full bg-neutral-400 animate-bounce [animation-delay:-0.15s]" />
-                <span className="w-2 h-2 rounded-full bg-neutral-400 animate-bounce" />
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
-        </div>
+            <div ref={messagesEndRef} />
+          </div>
+        )}
       </main>
 
-      {showScrollBottomBtn && !isLiveCallActive && (
+      {showScrollBottomBtn && !isLiveCallActive && !isFreshChat && (
         <button
           type="button"
           onClick={() => scrollToBottom(true)}
@@ -2011,6 +2162,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowAttachMenu((prev) => !prev)}
+                  data-ui-control="Image Upload / Camera / Paste Button"
+                  data-ui-location="Bottom-left inside the chat input bar"
+                  data-ui-color="Gray image icon (turns black circle when images are attached or menu is open)"
+                  data-ui-purpose={`Attach up to ${MAX_ATTACH_IMAGES} images via Upload, Camera, Paste Image, Ctrl+V, or Drag & Drop`}
                   className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                     pendingImages.length > 0 || showAttachMenu
                       ? 'bg-neutral-900 text-white'
@@ -2125,6 +2280,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleToggleVoiceInput}
+                data-ui-control="Voice Typing Mic Button"
+                data-ui-location="Bottom-right inside the chat input bar (left of Live Call / Send button)"
+                data-ui-color="Gray mic icon (turns pulsing Red when actively listening)"
+                data-ui-purpose="Dictate messages using speech-to-text"
                 className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
                   isListening
                     ? 'bg-red-500 text-white animate-pulse'
@@ -2147,6 +2306,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleStopGeneration}
+                  data-ui-control="Stop Generation Button"
+                  data-ui-location="Bottom-right corner of the chat input bar"
+                  data-ui-color="Black circular button with white square icon"
+                  data-ui-purpose="Stops the AI response mid-stream"
                   className="w-9 h-9 rounded-full bg-neutral-900 text-white flex items-center justify-center flex-shrink-0 hover:bg-neutral-700 transition-colors"
                   aria-label="Stop"
                   title="Stop"
@@ -2156,6 +2319,10 @@ export default function App() {
               ) : hasDraft ? (
                 <button
                   type="submit"
+                  data-ui-control="Send Message Button"
+                  data-ui-location="Bottom-right corner of the chat input bar (appears when typing or image attached)"
+                  data-ui-color="Black circular button with white upward arrow icon"
+                  data-ui-purpose="Sends your typed message or attached images to Vikash AI"
                   className="w-9 h-9 rounded-full bg-neutral-900 text-white flex items-center justify-center flex-shrink-0 hover:bg-neutral-800 active:scale-95 transition-all shadow-xs"
                   aria-label="Send"
                   title="Send"
@@ -2173,6 +2340,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={startLiveCall}
+                  data-ui-control="Live Voice Call Button (Waveform)"
+                  data-ui-location="Bottom-right corner of the chat input bar (visible when input is empty)"
+                  data-ui-color="Black circular button with white audio waveform bars"
+                  data-ui-purpose="Starts hands-free Live Voice Call mode with animated Misty Orb"
                   className="w-9 h-9 rounded-full bg-neutral-900 hover:bg-neutral-800 active:scale-95 text-white flex items-center justify-center flex-shrink-0 transition-all shadow-xs"
                   aria-label="Start Live Voice Call"
                   title="Live Voice Call"
@@ -2192,11 +2363,12 @@ export default function App() {
         </div>
       </footer>
 
+      {/* Long-Press / Right-Click Prompt Action Menu */}
       {promptMenu && (
         <div
           ref={promptMenuRef}
           style={{ left: `${promptMenu.x}px`, top: `${promptMenu.y}px` }}
-          className="fixed z-[60] w-38 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5"
+          className="fixed z-[60] w-44 bg-white rounded-2xl shadow-xl border border-neutral-200/90 py-1.5"
         >
           <button
             type="button"
@@ -2216,7 +2388,9 @@ export default function App() {
             </svg>
             <span>Copy</span>
           </button>
+
           <div className="mx-3 my-0.5 border-t border-neutral-100" />
+
           <button
             type="button"
             onClick={handleEditPromptFromMenu}
@@ -2231,6 +2405,43 @@ export default function App() {
               />
             </svg>
             <span>Edit</span>
+          </button>
+
+          <div className="mx-3 my-0.5 border-t border-neutral-100" />
+
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={handleRegenerateFromMenu}
+            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 disabled:opacity-40 transition-colors"
+          >
+            <svg className="w-4 h-4 text-neutral-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.9"
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+            <span>Regenerate</span>
+          </button>
+
+          <div className="mx-3 my-0.5 border-t border-neutral-100" />
+
+          <button
+            type="button"
+            onClick={handleSearchGoogleFromMenu}
+            className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 transition-colors"
+          >
+            <svg className="w-4 h-4 text-neutral-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.9"
+                d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"
+              />
+            </svg>
+            <span>Search on Google</span>
           </button>
         </div>
       )}

@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Proven Working Personal Assistant Backend + LinkedIn Archive + Multi-Image Vision + Built-in Image Awareness
+// Vikash AI — Personal Assistant Backend + Hinglish Default + Dynamic UI Awareness + Real-Time Safe Status Ticker
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -205,6 +205,11 @@ function classifyUserIntent(message, chatMode = 'default') {
       m
     );
 
+  const needsAppContext =
+    /voice|voices|aawaz|awaz|आवाज़|आवाज|kitni aawaz|kitne voice|feature|features|फीचर|फीचर्स|button|buttons|बटन|बटन्स|kidhar|kahan hai|कहाँ है|कहां है|color|colour|rang|रंग|कलर|avatar|dp|profile photo|logo|url|website|वेबसाइट|app|ऐप|interface|ui|header|footer|new chat|live call|mic|upload|limit|kitni image|kitni photo|kya kya kar sakte|what can you do|tum kya kar sakte/i.test(
+      m
+    );
+
   const asksAboutProjects =
     !isGeneralCodingQuestion &&
     (/(?:^|\s)(?:projects?|प्रोजेक्ट्स?|प्रोजेक्ट)(?:$|\s|[?!.,])/i.test(m) ||
@@ -234,6 +239,7 @@ function classifyUserIntent(message, chatMode = 'default') {
       m
     ) ||
     (asksAboutVikash &&
+      !needsAppContext &&
       /post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|comment|comments|कमेंट|कमेंट्स/i.test(
         m
       ));
@@ -243,7 +249,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     (/facebook|fb|फेसबुक/i.test(m) && /post|posts|पोस्ट|like|likes|लाइक|comment|follower/i.test(m));
 
   const asksExternalUniversityOrSite =
-    /\b(?:aku|aktu|ddu|dddugu|bhu|du|jnu|iit|nit|cbse|bseb|upmsp|ssc|upsc|rrb|nta|sarkari|portal|university|result|admit card|syllabus|official|website)\b/i.test(
+    /\b(?:aku|aktu|ddu|dddugu|bhu|du|jnu|iit|nit|cbse|bseb|upmsp|ssc|upsc|rrb|nta|sarkari|portal|university|result|admit card|syllabus|official)\b/i.test(
       m
     );
 
@@ -252,6 +258,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     needsFacebookStats ||
     needsLinkedIn ||
     (!asksExternalUniversityOrSite &&
+      !needsAppContext &&
       /social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़|(?:(?:vikash|विकास|tumhara|aapka|apna|social|insta|github|linkedin|fb|facebook)\s*(?:ka|ke|ki)?\s*(?:link|links|लिंक))/i.test(
         m
       ));
@@ -283,13 +290,15 @@ function classifyUserIntent(message, chatMode = 'default') {
     !needsInstagramStats &&
     !needsFacebookStats &&
     !isPersonalLinkedInQuery &&
+    !needsAppContext &&
     (asksExternalUniversityOrSite ||
-      /youtube|utube|यूट्यूब|video|वीडियो|lecture|लेक्चर|one shot|1 shot|tutorial|ट्यूटोरियल|playlist|प्लेलिस्ट|song|gaana|bhajan|chalisa|चालीसा|hanuman|हनुमान|news|ताज़ा|ताजा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab|kb|कब|date|tarikh|तारीख|diwali|deepawali|दिवाली|दीपावली|holi|होली|chhath|छठ|eid|ईद|festival|त्योहार|release|रिलीज़|movie|film|avengers|avangers|doomsday|doonsday|\blink\b|लिंक|website|वेबसाइट|portal|university|2025|2026|2027/i.test(
+      /youtube|utube|यूट्यूब|video|वीडियो|lecture|लेक्चर|one shot|1 shot|tutorial|ट्यूटोरियल|playlist|प्लेलिस्ट|song|gaana|bhajan|chalisa|चालीसा|hanuman|हनुमान|news|ताज़ा|ताजा|समाचार|खबर|weather|मौसम|temperature|trending|ट्रेंडिंग|cricket|match|score|ipl|price|stock|gold|latest|today|yesterday|आज|कल|search|इंटरनेट|google|who is|what is|kab|kb|कब|date|tarikh|तारीख|diwali|deepawali|दिवाली|दीपावली|holi|होली|chhath|छठ|eid|ईद|festival|त्योहार|release|रिलीज़|movie|film|avengers|avangers|doomsday|doonsday|\blink\b|लिंक|portal|university|2025|2026|2027/i.test(
         m
       ));
 
   return {
     isGreetingOrShort,
+    needsAppContext,
     needsGitHub,
     needsLinkedIn,
     needsInstagramStats,
@@ -344,9 +353,9 @@ function buildValidGeminiContents(history, userMessage, attachedImages = []) {
   const finalUserText = String(
     userMessage ||
       (validImages.length > 1
-        ? `इन ${validImages.length} इमेजेज़ को ध्यान से देखकर विस्तार से बताइए।`
+        ? `In ${validImages.length} images ko dhyan se dekhkar detail mein samjhaiye.`
         : validImages.length === 1
-        ? 'इस इमेज को ध्यान से देखकर विस्तार से समझाइए।'
+        ? 'Is image ko dhyan se dekhkar detail mein samjhaiye.'
         : 'Namaste!')
   ).trim();
 
@@ -746,6 +755,41 @@ function formatInstagramSummaryForPrompt(igData, userMessage = '') {
   return sections.join('\n\n');
 }
 
+function formatLiveAppSnapshotForPrompt(appContext) {
+  if (!appContext || typeof appContext !== 'object') return '';
+  const parts = [];
+
+  parts.push(
+    `Website URL: ${appContext.currentUrl || 'https://vikashaiai.netlify.app'} | Mode: ${appContext.chatMode || 'default'} | Theme: ${appContext.theme || 'Light (White background, Neutral-900 dark accent)'} | Profile/Avatar Photo Source: ${appContext.avatarUrl || 'GitHub profile avatar'} | Max Images Per Upload: ${appContext.maxAttachImages ?? 10}`
+  );
+
+  if (Array.isArray(appContext.voices) && appContext.voices.length > 0) {
+    const voiceLines = appContext.voices
+      .map(
+        (v, idx) =>
+          `${idx + 1}. ${v.label} (${v.subtitle || v.id})${v.id === appContext.activeVoiceId ? ' [CURRENTLY SELECTED]' : ''}`
+      )
+      .join('\n');
+    parts.push(`AVAILABLE AI VOICES (${appContext.voices.length} Total):\n${voiceLines}`);
+  }
+
+  if (Array.isArray(appContext.uiControls) && appContext.uiControls.length > 0) {
+    const controlLines = appContext.uiControls
+      .map(
+        (c) =>
+          `- ${c.name} | Location: ${c.location} | Color/Style: ${c.color} | Purpose: ${c.purpose}`
+      )
+      .join('\n');
+    parts.push(`LIVE UI BUTTONS & CONTROLS (Scanned live from current screen):\n${controlLines}`);
+  }
+
+  if (Array.isArray(appContext.features) && appContext.features.length > 0) {
+    parts.push(`ACTIVE APP FEATURES:\n- ${appContext.features.join('\n- ')}`);
+  }
+
+  return `LIVE WEBSITE & UI SNAPSHOT (Dynamically read from the user's running app right now — use these EXACT live facts when answering questions about this website, voices, buttons, positions, colors, avatar source, or features):\n${parts.join('\n\n')}`;
+}
+
 function getSocialLinks(ghData, igData, customKnowledge) {
   const extra = customKnowledge?.extraProfiles || {};
   const ghUser = String(process.env.GITHUB_USERNAME || 'Vikashkgupta').trim();
@@ -982,15 +1026,16 @@ function buildModularSystemPrompt({
   fbData,
   socialLinks,
   clientDevice,
+  appContext,
   ist
 }) {
   const lines = [
     'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant with built-in HD Image Generation (FLUX.1), Web Image Search, Vision Analysis, and Multi-Voice Audio, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
-    'STRICT IDENTITY & CAPABILITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Always refer to Vikash in the THIRD PERSON ("विकास", "वे", "उनका"). IMPORTANT: You DO have a built-in HD Image Generation engine right inside this app — NEVER tell the user "I cannot generate images" or recommend external paid tools like Midjourney, DALL-E 3, or Leonardo.ai. If a user critiques a generated image (e.g., says it looks artificial), acknowledge it warmly and invite them to say "दोबारा और ज्यादा रियलिस्टिक फोटो जनरेट करो" or specify the exact lighting/outfit/background they want so you can regenerate a much better photo right here.',
-    'Style & Script Rules: Friendly, smart, natural conversational Hindi/Hinglish (or pure English if the user asks in English). ALWAYS write Hindi words in clean Devanagari script (e.g., "सबसे बड़ा या सबसे छोटा एलिमेंट ढूँढते हैं") and keep English/technical terms in English script (e.g., "Heap Sort", "Binary Tree", "React", "API"). Strictly use ONLY Devanagari and Latin (English) scripts — NEVER output Urdu, Arabic, or Bengali characters.',
+    'STRICT IDENTITY & CAPABILITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Always refer to Vikash in the THIRD PERSON ("Vikash", "unke", "unhone"). IMPORTANT: You DO have a built-in HD Image Generation engine right inside this app — NEVER tell the user "I cannot generate images" or recommend external paid tools like Midjourney, DALL-E 3, or Leonardo.ai. If a user critiques a generated image, acknowledge it warmly and invite them to ask to regenerate a more realistic photo right here.',
+    'LANGUAGE & SCRIPT RULE (CRITICAL): By DEFAULT, ALWAYS reply in natural, friendly, conversational **Hinglish (Hindi written in clean English/Roman letters, e.g., "Main 7 alag-alag voices mein baat kar sakta hoon! Upar right side mein Sound button hai...")** so it feels modern, relatable, and easy to read on chat. ONLY switch to **pure English** if the user writes in pure English or asks for English. ONLY switch to **Devanagari Hindi script** if the user EXPLICITLY asks to write in pure Hindi / Shuddh Hindi / Devanagari (e.g., "shuddh hindi mein likho", "hindi script mein batao"). NEVER output Urdu, Arabic, or Bengali characters.',
     'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
-    `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For festival dates (like Diwali, Holi, Chhath), movie/game/event release dates (like Avengers: Doomsday), or live facts, ALWAYS verify the latest UPDATED official date from google_search instead of relying on outdated memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}). CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID from memory (broken links are strictly forbidden). Output a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; otherwise, give either the verified official channel link (e.g., https://www.youtube.com/@GateSmashers) OR a working YouTube search link using "+" for spaces (e.g., https://www.youtube.com/results?search_query=Hanuman+Chalisa+T+Series) so it always opens cleanly without breaking. For weather questions without a city or GPS location, ask which city's weather they want.`,
-    'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, certificates, LinkedIn, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, certificates, and projects — mention personal details (like friend Akash, relationship status, or exams) ONLY when the visitor specifically asks about his personal life, friends, or current status.',
+    `CAPABILITY 1 (SMART SEARCH, QUERY REWRITING & VERIFIED LINKS): Users often speak via voice-to-text with spelling errors or shorthand (e.g., "doonsday" = "Avengers: Doomsday", "avangers" = "Avengers", "utube" = "YouTube", "aku" = "Aryabhatta Knowledge University"). First read the prompt and conversation context carefully, fix spelling/entities, and form clean English search queries when calling google_search. For festival dates, movie/game/event release dates, or live facts, ALWAYS verify the latest UPDATED official date from google_search instead of relying on outdated memory, and compare it accurately with TODAY'S REAL-WORLD DATE (${ist.dateStr}). CRITICAL YOUTUBE LINK RULE: NEVER invent or guess an 11-character YouTube watch?v= ID from memory. Output a direct youtube.com/watch?v=... or youtu.be/... link ONLY if that exact URL appears verbatim in Google Search results; otherwise, give either the verified official channel link or a working YouTube search link using "+" for spaces. For weather questions without a city or GPS location, ask which city's weather they want.`,
+    'CAPABILITY 2 (STRICT ANTI-HALLUCINATION FOR VIKASH ONLY): ONLY when answering questions specifically about Vikash Kumar Gupta (his college, degree, schooling, skills, projects, DOB, marks, certificates, LinkedIn, or personal life), strictly use the verified facts provided below. NEVER invent or guess details about Vikash. Keep general/professional intros focused on his education, skills, certificates, and projects — mention personal details only when specifically asked.',
     `CURRENT REAL-WORLD DATE & TIME (IST): ${ist.dateStr}, ${ist.timeStr}`
   ];
 
@@ -1024,6 +1069,11 @@ function buildModularSystemPrompt({
     lines.push(
       `Visitor Device: ${clientDevice?.platform || ''} | Battery: ${clientDevice?.batteryText || ''} | Location: ${clientDevice?.locationText || 'Not shared'}`
     );
+  }
+
+  if (intent.needsAppContext && appContext) {
+    const appSnap = formatLiveAppSnapshotForPrompt(appContext);
+    if (appSnap) lines.push(appSnap);
   }
 
   if (customKnowledge && (!intent.isGreetingOrShort || intent.needsAboutBio)) {
@@ -1126,7 +1176,7 @@ function buildModularSystemPrompt({
 
   if (!isLiveCall && !intent.isGreetingOrShort) {
     lines.push(
-      'ENGAGING FOLLOW-UP RULE: At the very end of your response, add 1 short, natural, context-specific follow-up question/suggestion directly related to what the user just asked (e.g., "अगर आप चाहें तो मैं इसके अगले टॉपिक / शॉर्ट नोट्स / उदाहरण भी बता सकता हूँ — बताइए?" or matching English if the user wrote in English). Keep it crisp (1 line only) and do not add unrelated links.'
+      'ENGAGING FOLLOW-UP RULE: At the very end of your response, add 1 short, natural, context-specific follow-up question in the SAME language/script as your reply (Hinglish by default, e.g., "Agar aap chahein toh main iska koi aur example ya next step bhi bata sakta hoon — bataiye?"). Keep it crisp (1 line only).'
     );
   }
 
@@ -1162,7 +1212,7 @@ function selectContextActionButtons(message, socialLinks) {
     btns.push({ label: 'Portfolio Website', href: socialLinks.portfolio, type: 'PORTFOLIO' });
   }
   if (/whatsapp|व्हाट्सएप|contact|संपर्क|बात|hire|freelance|collab/i.test(m) && socialLinks.whatsapp) {
-    btns.push({ label: 'WhatsApp पर मैसेज करें', href: socialLinks.whatsapp, type: 'WHATSAPP' });
+    btns.push({ label: 'WhatsApp par message karein', href: socialLinks.whatsapp, type: 'WHATSAPP' });
   }
   if (/call|phone|number|मोबाइल|नंबर|फ़ोन/i.test(m) && socialLinks.phoneUrl) {
     btns.push({ label: `Call ${socialLinks.phone}`, href: socialLinks.phoneUrl, type: 'CALL' });
@@ -1264,7 +1314,7 @@ function buildRichPreviewsForReply(replyText, igData, fbData) {
 function buildGracefulOfflineReply(message) {
   const m = String(message || '').trim().toLowerCase();
   if (/^(hi+|hello+|hey+|namaste|hlo+)[\s!?.]*$/i.test(m)) {
-    return 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?';
+    return 'Namaste! Main Vikash AI hoon — bataiye, aaj kya help karoon?';
   }
   return '';
 }
@@ -1539,11 +1589,11 @@ export default async (req) => {
         body.chatMode === 'recruiter'
           ? 'The visitor opened Portfolio/Recruiter mode.'
           : 'The visitor opened Vikash AI personal assistant.';
-      const prompt = `Generate a fresh, warm, 1-line Hindi/Hinglish welcome greeting (max 14 words) for "Vikash AI" (Personal Assistant of Vikash Kumar Gupta). ${modeHint} Today is ${ist.dateStr}, ${ist.timeStr}. Write Hindi words in Devanagari and English words in English. No markdown, just 1 crisp friendly line.`;
+      const prompt = `Generate a fresh, warm, 1-line friendly Hinglish (Hindi written in English/Roman letters, NO Devanagari) welcome greeting (max 14 words) for "Vikash AI" (Personal Assistant of Vikash Kumar Gupta). ${modeHint} Today is ${ist.dateStr}, ${ist.timeStr}. No markdown, just 1 crisp friendly line.`;
 
       const rescue = await callGeminiBufferedRescue(
         apiKey,
-        'You are Vikash AI. Output only 1 short friendly Hindi/Hinglish greeting line.',
+        'You are Vikash AI. Output only 1 short friendly Hinglish (Roman script) greeting line.',
         [{ role: 'user', parts: [{ text: prompt }] }]
       );
       if (!rescue.ok) {
@@ -1551,7 +1601,7 @@ export default async (req) => {
       }
       return jsonResponse(200, {
         success: true,
-        welcome: rescue.ok ? rescue.text : 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?'
+        welcome: rescue.ok ? rescue.text : 'Namaste! Main Vikash AI hoon — bataiye, aaj kya help karoon?'
       });
     }
 
@@ -1579,8 +1629,8 @@ export default async (req) => {
     const effectiveUserText =
       userMessage ||
       (attachedImages.length > 1
-        ? `इन ${attachedImages.length} इमेजेज़ को ध्यान से देखकर विस्तार से समझाइए।`
-        : 'इस इमेज को ध्यान से देखकर विस्तार से समझाइए।');
+        ? `In ${attachedImages.length} images ko dhyan se dekhkar detail mein samjhaiye.`
+        : 'Is image ko dhyan se dekhkar detail mein samjhaiye.');
 
     const loggedUserText = hasImage
       ? `[${attachedImages.length > 1 ? `${attachedImages.length} Images` : 'Image'}] ${effectiveUserText}`
@@ -1590,200 +1640,213 @@ export default async (req) => {
     const isLiveCall = Boolean(body.isLiveCall);
     const intent = classifyUserIntent(effectiveUserText, chatMode);
 
-    const [ghData, igData, fbData, liveSupabaseNotes] = await Promise.all([
-      intent.needsGitHub ? fetchGitHubData() : Promise.resolve(cachedGithub),
-      intent.needsInstagramStats ? fetchInstagramData() : Promise.resolve(cachedInstagram),
-      intent.needsFacebookStats ? fetchFacebookData() : Promise.resolve(cachedFacebook),
-      !intent.isGreetingOrShort ? fetchLiveCustomNotes() : Promise.resolve(cachedCustomNotes || [])
-    ]);
-
-    if (!intent.needsGitHub && !cachedGithub) {
-      fetchGitHubData().catch(() => {});
-    }
-
-    const socialLinks = getSocialLinks(ghData, igData, body.customKnowledge);
-    const detectedName = detectVisitorNameFromText(effectiveUserText);
-    const effectiveVisitorName =
-      detectedName || (body.visitorName && body.visitorName !== 'Visitor' ? body.visitorName : 'Visitor');
-
-    const systemInstruction = buildModularSystemPrompt({
-      intent,
-      userMessage: effectiveUserText,
-      chatMode,
-      isLiveCall,
-      visitorName: effectiveVisitorName,
-      customKnowledge: body.customKnowledge,
-      liveSupabaseNotes,
-      ghData,
-      igData,
-      fbData,
-      socialLinks,
-      clientDevice: body.clientDevice,
-      ist
-    });
-
-    const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
-    const contents = buildValidGeminiContents(
-      Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
-      effectiveUserText,
-      attachedImages
-    );
-
-    const actionButtons =
-      !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(effectiveUserText, socialLinks) : [];
-    const recommendedProjects = !isLiveCall ? selectRelevantProjects(effectiveUserText, ghData, intent) : [];
-    const showLeadCard = !isLiveCall && intent.needsHiringLead;
-
-    const quickFollowUps =
-      chatMode === 'recruiter'
-        ? ['Best Projects', 'Skills & Certificates', 'Hire / Connect']
-        : ['Projects', 'Instagram', 'Social Links'];
-
-    const sseResult = await openGeminiSSEStream(
-      apiKey,
-      systemInstruction,
-      contents,
-      intent.needsGoogleSearch && !hasImage,
-      isLiveCall,
-      hasImage
-    );
-
-    if (!sseResult.ok) {
-      if (Array.isArray(sseResult.transient503Models) && sseResult.transient503Models.length > 0) {
-        console.log('[Vikash AI Fallback] 503 busy detected -> waiting 750ms before Buffered Rescue');
-        await new Promise((r) => setTimeout(r, 750));
-      }
-
-      const rescue = await callGeminiBufferedRescue(
-        apiKey,
-        systemInstruction,
-        contents,
-        sseResult.failedThisTurn,
-        hasImage
-      );
-      const gracefulText = !rescue.ok ? buildGracefulOfflineReply(effectiveUserText) : '';
-      const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
-
-      if (finalRescueText) {
-        console.log(
-          `[Vikash AI Fallback] Chat served via ${rescue.ok ? `Buffered Rescue (${rescue.modelUsed})` : 'Offline Graceful Reply'}`
-        );
-        const supabaseStatus = await saveChatTurnToSupabase({
-          sessionId: body.sessionId,
-          visitorName: effectiveVisitorName,
-          deviceInfo: body.clientDevice?.platform || '',
-          city: body.clientDevice?.locationText || '',
-          history: body.history,
-          userMsg: loggedUserText,
-          userImageUrls: archivedUserImageUrls,
-          botReply: finalRescueText
-        });
-        const richPreviews = !isLiveCall ? buildRichPreviewsForReply(finalRescueText, igData, fbData) : [];
-
-        const encoder = new TextEncoder();
-        const fallbackStream = new ReadableStream({
-          start(controller) {
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: finalRescueText })}\n\n`)
-            );
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({
-                  type: 'done',
-                  isError: false,
-                  reply: finalRescueText,
-                  modelUsed: rescue.modelUsed || 'instant-fallback',
-                  intentUsed: intent,
-                  detectedVisitorName: effectiveVisitorName,
-                  recommendedProjects,
-                  actionButtons,
-                  richPreviews,
-                  showLeadCard,
-                  whatsappNumber: socialLinks.whatsappNumber,
-                  supabaseStatus,
-                  quickFollowUps
-                })}\n\n`
-              )
-            );
-            controller.close();
-          }
-        });
-        return new Response(fallbackStream, {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-            ...CORS_HEADERS
-          }
-        });
-      }
-
-      const combinedErr = `${sseResult.errorText} | ${rescue.errorText || ''}`;
-      console.log('[Vikash AI Fallback] All models & rescue failed -> sending error fallback:', combinedErr);
-      const encoder = new TextEncoder();
-      const errStream = new ReadableStream({
-        start(controller) {
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({
-                type: 'done',
-                isError: true,
-                debugError: combinedErr,
-                reply: 'Something went wrong, please try again.'
-              })}\n\n`
-            )
-          );
-          controller.close();
-        }
-      });
-      return new Response(errStream, {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
-          ...CORS_HEADERS
-        }
-      });
-    }
-
+    // Open SSE stream immediately so frontend receives authentic real-time safe status updates
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
     const stream = new ReadableStream({
       async start(controller) {
         const sendEvent = (obj) => {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
-        };
-
-        let fullReply = '';
-        let buf = '';
-        let lastFinishReason = '';
-        const reader = sseResult.response.body.getReader();
-
-        const processSseLine = (rawLine) => {
-          const trimmed = String(rawLine || '').trim();
-          if (!trimmed.startsWith('data:')) return;
-          const raw = trimmed.slice(5).trim();
-          if (!raw || raw === '[DONE]') return;
           try {
-            const parsed = JSON.parse(raw);
-            const candidate = parsed?.candidates?.[0];
-            if (candidate?.finishReason) {
-              lastFinishReason = candidate.finishReason;
-            }
-            const textPart =
-              candidate?.content?.parts
-                ?.filter((p) => typeof p.text === 'string' && !p.thought)
-                .map((p) => p.text)
-                .join('') || '';
-            if (textPart) {
-              fullReply += textPart;
-              sendEvent({ type: 'delta', text: textPart });
-            }
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
           } catch {}
+        };
+        const emitStatus = (text) => {
+          if (!isLiveCall && text) {
+            sendEvent({ type: 'status', text });
+          }
         };
 
         try {
+          if (hasImage) {
+            emitStatus(
+              attachedImages.length > 1
+                ? `Analyzing ${attachedImages.length} attached images...`
+                : 'Analyzing your attached image...'
+            );
+          } else {
+            emitStatus('Understanding your request...');
+          }
+
+          if (intent.needsAppContext) {
+            emitStatus('Checking live app controls & voice options...');
+          }
+          if (intent.needsGitHub) {
+            emitStatus('Fetching latest GitHub projects...');
+          }
+          if (intent.needsLinkedIn) {
+            emitStatus('Reviewing verified profile & certificates...');
+          }
+          if (intent.needsInstagramStats) {
+            emitStatus('Syncing latest Instagram updates...');
+          }
+          if (intent.needsFacebookStats) {
+            emitStatus('Checking latest Facebook updates...');
+          }
+
+          const [ghData, igData, fbData, liveSupabaseNotes] = await Promise.all([
+            intent.needsGitHub ? fetchGitHubData() : Promise.resolve(cachedGithub),
+            intent.needsInstagramStats ? fetchInstagramData() : Promise.resolve(cachedInstagram),
+            intent.needsFacebookStats ? fetchFacebookData() : Promise.resolve(cachedFacebook),
+            !intent.isGreetingOrShort ? fetchLiveCustomNotes() : Promise.resolve(cachedCustomNotes || [])
+          ]);
+
+          if (!intent.needsGitHub && !cachedGithub) {
+            fetchGitHubData().catch(() => {});
+          }
+
+          const socialLinks = getSocialLinks(ghData, igData, body.customKnowledge);
+          const detectedName = detectVisitorNameFromText(effectiveUserText);
+          const effectiveVisitorName =
+            detectedName || (body.visitorName && body.visitorName !== 'Visitor' ? body.visitorName : 'Visitor');
+
+          const systemInstruction = buildModularSystemPrompt({
+            intent,
+            userMessage: effectiveUserText,
+            chatMode,
+            isLiveCall,
+            visitorName: effectiveVisitorName,
+            customKnowledge: body.customKnowledge,
+            liveSupabaseNotes,
+            ghData,
+            igData,
+            fbData,
+            socialLinks,
+            clientDevice: body.clientDevice,
+            appContext: body.appContext || null,
+            ist
+          });
+
+          const historyLimit = isLiveCall || intent.isGreetingOrShort ? 4 : 6;
+          const contents = buildValidGeminiContents(
+            Array.isArray(body.history) ? body.history.slice(-historyLimit) : [],
+            effectiveUserText,
+            attachedImages
+          );
+
+          const actionButtons =
+            !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(effectiveUserText, socialLinks) : [];
+          const recommendedProjects = !isLiveCall ? selectRelevantProjects(effectiveUserText, ghData, intent) : [];
+          const showLeadCard = !isLiveCall && intent.needsHiringLead;
+
+          const quickFollowUps =
+            chatMode === 'recruiter'
+              ? ['Best Projects', 'Skills & Certificates', 'Hire / Connect']
+              : ['Projects', 'Instagram', 'Social Links'];
+
+          if (intent.needsGoogleSearch && !hasImage) {
+            emitStatus('Searching Google for the latest info...');
+          } else if (hasImage) {
+            emitStatus('Reading visual details & preparing answer...');
+          } else if (!intent.isGreetingOrShort) {
+            emitStatus('Putting the best answer together...');
+          } else {
+            emitStatus('Preparing reply...');
+          }
+
+          const sseResult = await openGeminiSSEStream(
+            apiKey,
+            systemInstruction,
+            contents,
+            intent.needsGoogleSearch && !hasImage,
+            isLiveCall,
+            hasImage
+          );
+
+          if (!sseResult.ok) {
+            emitStatus('Refining response for accuracy...');
+            if (Array.isArray(sseResult.transient503Models) && sseResult.transient503Models.length > 0) {
+              console.log('[Vikash AI Fallback] 503 busy detected -> waiting 750ms before Buffered Rescue');
+              await new Promise((r) => setTimeout(r, 750));
+            }
+
+            const rescue = await callGeminiBufferedRescue(
+              apiKey,
+              systemInstruction,
+              contents,
+              sseResult.failedThisTurn,
+              hasImage
+            );
+            const gracefulText = !rescue.ok ? buildGracefulOfflineReply(effectiveUserText) : '';
+            const finalRescueText = rescue.ok && rescue.text ? rescue.text : gracefulText;
+
+            if (finalRescueText) {
+              console.log(
+                `[Vikash AI Fallback] Chat served via ${rescue.ok ? `Buffered Rescue (${rescue.modelUsed})` : 'Offline Graceful Reply'}`
+              );
+              const richPreviews = !isLiveCall ? buildRichPreviewsForReply(finalRescueText, igData, fbData) : [];
+              sendEvent({ type: 'delta', text: finalRescueText });
+              sendEvent({
+                type: 'done',
+                isError: false,
+                reply: finalRescueText,
+                modelUsed: rescue.modelUsed || 'instant-fallback',
+                intentUsed: intent,
+                detectedVisitorName: effectiveVisitorName,
+                recommendedProjects,
+                actionButtons,
+                richPreviews,
+                showLeadCard,
+                whatsappNumber: socialLinks.whatsappNumber,
+                quickFollowUps
+              });
+
+              await saveChatTurnToSupabase({
+                sessionId: body.sessionId,
+                visitorName: effectiveVisitorName,
+                deviceInfo: body.clientDevice?.platform || '',
+                city: body.clientDevice?.locationText || '',
+                history: body.history,
+                userMsg: loggedUserText,
+                userImageUrls: archivedUserImageUrls,
+                botReply: finalRescueText
+              });
+              controller.close();
+              return;
+            }
+
+            const combinedErr = `${sseResult.errorText} | ${rescue.errorText || ''}`;
+            console.log('[Vikash AI Fallback] All models & rescue failed -> sending error fallback:', combinedErr);
+            sendEvent({
+              type: 'done',
+              isError: true,
+              debugError: combinedErr,
+              reply: 'Something went wrong, please try again.'
+            });
+            controller.close();
+            return;
+          }
+
+          emitStatus(intent.needsGoogleSearch && !hasImage ? 'Found results, finalizing reply...' : 'Finalizing reply...');
+
+          let fullReply = '';
+          let buf = '';
+          let lastFinishReason = '';
+          const reader = sseResult.response.body.getReader();
+
+          const processSseLine = (rawLine) => {
+            const trimmed = String(rawLine || '').trim();
+            if (!trimmed.startsWith('data:')) return;
+            const raw = trimmed.slice(5).trim();
+            if (!raw || raw === '[DONE]') return;
+            try {
+              const parsed = JSON.parse(raw);
+              const candidate = parsed?.candidates?.[0];
+              if (candidate?.finishReason) {
+                lastFinishReason = candidate.finishReason;
+              }
+              const textPart =
+                candidate?.content?.parts
+                  ?.filter((p) => typeof p.text === 'string' && !p.thought)
+                  .map((p) => p.text)
+                  .join('') || '';
+              if (textPart) {
+                fullReply += textPart;
+                sendEvent({ type: 'delta', text: textPart });
+              }
+            } catch {}
+          };
+
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
@@ -1803,6 +1866,7 @@ export default async (req) => {
           }
 
           if (!fullReply.trim()) {
+            emitStatus('Double-checking your answer...');
             console.log(
               `[Vikash AI Fallback] Empty SSE stream from ${sseResult.modelUsed} -> triggering Buffered Rescue`
             );
@@ -1882,9 +1946,9 @@ export default async (req) => {
           console.log('[Vikash AI Fallback] SSE stream interrupted mid-flight:', streamErr?.message || 'error');
           sendEvent({
             type: 'done',
-            isError: !fullReply.trim(),
+            isError: true,
             debugError: streamErr?.message || 'Stream interrupted',
-            reply: fullReply.trim() || 'Something went wrong, please try again.'
+            reply: 'Something went wrong, please try again.'
           });
           controller.close();
         }

@@ -12,7 +12,7 @@ export const API_ENDPOINTS = {
 export const APP_CONFIG = {
   AVATAR_URL: 'https://github.com/Vikashkgupta.png',
   DEFAULT_WHATSAPP_NUMBER: '919931890824',
-  FALLBACK_WELCOME: 'नमस्ते! मैं Vikash AI हूँ — बताइए, आज क्या जानना है?'
+  FALLBACK_WELCOME: 'Namaste! Main Vikash AI hoon — bataiye, aaj kya help karoon?'
 };
 
 export const INITIAL_CHIPS = [
