@@ -114,27 +114,6 @@ export function cleanTextForSpeech(text) {
   return raw;
 }
 
-export function cleanTextForSpeech(text) {
-  return String(text || '')
-    .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')
-    .replace(/^:::(?:copy|math|tip|warning|note|quote)[^\n]*$/gim, ' ')
-    .replace(/^:::\s*$/gm, ' ')
-    .replace(/\[([^\]]+)\]\((?:https?:\/\/|tel:|mailto:)[^)]+\)/gi, '$1')
-    .replace(/(?:https?:\/\/|www\.|tel:|mailto:)\S+/gi, ' ')
-    .replace(
-      /\b[a-z0-9-]{2,}(?:\.[a-z0-9-]{2,})+\.(?:ac\.in|edu\.in|gov\.in|org\.in|com|in|org|net|io|app)(?:\/\S*)?/gi,
-      ' '
-    )
-    .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, ' ')
-    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, ' ')
-    .replace(/\\(?:text|mathbf|frac|times)\b/g, ' ')
-    .replace(/[*_`~>•|$\\{}]/g, ' ')
-    .replace(/^-{3,}$/gm, ' ')
-    .replace(/#{1,6}\s+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 export function extractNextSpokenSentence(buffer) {
   const s = String(buffer || '');
   for (let i = 0; i < s.length; i += 1) {
