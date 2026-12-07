@@ -304,11 +304,17 @@ export default function AdminModal({
               >
                 <div className="flex flex-col items-center space-y-3">
                   <div className="relative">
-                    <div className="w-16 h-16 rounded-full bg-neutral-900 overflow-hidden ring-4 ring-neutral-100 shadow-sm flex items-center justify-center">
+                    <div
+                      className={`w-16 h-16 rounded-full overflow-hidden ring-4 ring-neutral-100 shadow-sm flex items-center justify-center ${
+                        avatarError ? 'bg-neutral-900' : 'bg-neutral-100'
+                      }`}
+                    >
                       {!avatarError ? (
                         <img
                           src={APP_CONFIG.AVATAR_URL}
                           alt="Vikash"
+                          loading="eager"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (

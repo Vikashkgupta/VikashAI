@@ -1,5 +1,5 @@
 // File: netlify/functions/personalChat.js
-// Vikash AI — Personal Assistant Backend + Fixed [[ACTION:...]] Stream Filter
+// Vikash AI — Personal Assistant Backend + Resume Card Intent & Actions
 
 import { VIKASH_LINKEDIN_DATA } from './linkedinData.js';
 
@@ -243,6 +243,10 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
       onAction({ action: 'download_last_image' });
     } else if (type === 'SHARE_APP') {
       onAction({ action: 'share_app' });
+    } else if (type === 'OPEN_RESUME') {
+      onAction({ action: 'open_resume' });
+    } else if (type === 'DOWNLOAD_RESUME') {
+      onAction({ action: 'download_resume' });
     } else if (type === 'OPEN_SOCIAL' && VALID_SOCIAL_TARGETS.has(val)) {
       const targetUrl = String(socialLinks?.[val] || '').trim();
       if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
@@ -283,7 +287,6 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         continue;
       }
 
-      // Check for an incomplete "[[ACTION:..." tag starting at the last "[["
       const doubleIdx = pending.lastIndexOf('[[');
       if (doubleIdx !== -1) {
         const tail = pending.slice(doubleIdx);
@@ -300,7 +303,6 @@ function createActionTagStreamFilter(onCleanText, onAction, socialLinks = {}) {
         }
       }
 
-      // Hold a trailing single "[" in case the next chunk starts with "[ACTION:..."
       if (pending.endsWith('[')) {
         if (pending.length > 1) {
           emitClean(pending.slice(0, -1));
@@ -342,9 +344,13 @@ function classifyUserIntent(message, chatMode = 'default') {
     );
 
   const isGeneralCareerAdvice =
-    /interview\s*tips|crack\s*karne|resume\s*kaise|roadmap|study\s*tips|exam\s*tips|how\s*to\s*prepare|taiyari/i.test(
+    /interview\s*tips|crack\s*karne|resume\s*(?:kaise|tips|format|template|banayein|banana)|roadmap|study\s*tips|exam\s*tips|how\s*to\s*prepare|taiyari/i.test(
       m
     ) && !/vikash|विकास|hire\s*vikash|contact\s*vikash/i.test(m);
+
+  const needsResume =
+    !isGeneralCareerAdvice &&
+    /(?:\bresume\b|\bcv\b|\bbiodata\b|रेज़्यूमे|रेज्यूमे|रेजुमे|बायोडाटा)/i.test(m);
 
   const isGeneralCodingQuestion =
     /python code|java code|javascript code|c\+\+ code|bug|bugs|debug|write code|code likho|program likho|error fix/i.test(
@@ -374,6 +380,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     !isGeneralCodingQuestion &&
     !isGeneralCareerAdvice &&
     (chatMode === 'recruiter' ||
+      needsResume ||
       /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|certifications|सर्टिफिकेट|सर्टिफिकेट्स|प्रमाणपत्र|wadhwani|devtown|mecatredz|slog|techpile|vervebridge|e-village|anand classes|online shopping|kshirsagar|education & skills/i.test(
         m
       ) ||
@@ -388,6 +395,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     ) ||
     (asksAboutVikash &&
       !needsAppContext &&
+      !needsResume &&
       /post|posts|पोस्ट|पोस्ट्स|photo|photos|फोटो|तस्वीर|like|likes|लाइक|लाइक्स|comment|comments|कमेंट|कमेंट्स/i.test(
         m
       ));
@@ -408,6 +416,7 @@ function classifyUserIntent(message, chatMode = 'default') {
     (!asksExternalUniversityOrSite &&
       !needsAppContext &&
       !isGeneralCareerAdvice &&
+      !needsResume &&
       /social|facebook|fb|फेसबुक|twitter|x\.com|ट्विटर|discord|linkedin|linedin|linktree|whatsapp|व्हाट्सएप|contact|संपर्क|number|phone|मोबाइल|नंबर|email|mail|जुड़|(?:(?:vikash|विकास|tumhara|aapka|apna|social|insta|github|linkedin|fb|facebook)\s*(?:ka|ke|ki)?\s*(?:link|links|लिंक))/i.test(
         m
       ));
@@ -425,6 +434,7 @@ function classifyUserIntent(message, chatMode = 'default') {
   const needsAboutBio =
     !isGreetingOrShort ||
     chatMode === 'recruiter' ||
+    needsResume ||
     needsGitHub ||
     needsLinkedIn ||
     /vikash|विकास|about|intro|parichay|परिचय|baare|bare|jaante|jante|unke|unko|kaun|who|college|btech|aiml|diploma|study|पढ़ाई|education|aktu|unnao|mairwa|barabanki|siwan|training|award|certificate|certificates|cert|linkedin|linedin|dob|birth|age|softpro|makartaj|update|नया|exam|एग्जाम|abhi|kahan|कहां/i.test(
@@ -433,12 +443,13 @@ function classifyUserIntent(message, chatMode = 'default') {
 
   const isPersonalLinkedInQuery =
     needsLinkedIn &&
-    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|wadhwani|devtown|mecatredz|vervebridge|vikash|विकास|mere|tumhare|aapke|skills|स्किल्स/i.test(
+    /linkedin|linedin|लिंक्डइन|certificate|certificates|certification|सर्टिफिकेट|wadhwani|devtown|mecatredz|vervebridge|vikash|विकास|mere|tumhare|aapke|skills|स्किल्स|resume|cv/i.test(
       m
     );
 
   const needsGoogleSearch =
     !isGreetingOrShort &&
+    !needsResume &&
     !needsGitHub &&
     !needsInstagramStats &&
     !needsFacebookStats &&
@@ -452,6 +463,7 @@ function classifyUserIntent(message, chatMode = 'default') {
   return {
     isGreetingOrShort,
     needsAppContext,
+    needsResume,
     needsGitHub,
     needsLinkedIn,
     needsInstagramStats,
@@ -1271,11 +1283,14 @@ The app intercepts and hides [[ACTION:...]] tags before showing or speaking your
 4) PHOTO / CAMERA PICKER:
    • [[ACTION:OPEN_UPLOAD]] — When user asks to upload/select a photo from gallery ("photo upload karni hai", "gallery kholo", "mere paas ek photo hai upload karo").
    • [[ACTION:OPEN_CAMERA]] — When user explicitly asks to open the camera ("camera kholo", "photo click karni hai", "notes scan karne hain").
-5) COPY / DOWNLOAD / SHARE:
+5) RESUME PDF ACTIONS:
+   • [[ACTION:OPEN_RESUME]] — When user explicitly asks to open/preview Vikash's resume ("Vikash ka resume kholo", "open resume", "preview CV").
+   • [[ACTION:DOWNLOAD_RESUME]] — When user explicitly asks to download Vikash's resume ("Vikash ka resume download kar do", "download CV").
+6) COPY / DOWNLOAD / SHARE:
    • [[ACTION:COPY_LAST]] — When user asks to copy your previous reply, email, or code ("yeh copy kar do", "pichla code copy karo", "copy last message").
    • [[ACTION:DOWNLOAD_LAST_IMAGE]] — When user asks to download the last generated/shown image ("yeh photo download kar do", "download last image").
    • [[ACTION:SHARE_APP]] — When user asks to share this website/app ("is app ka link share karo", "share Vikash AI").
-6) OPEN VERIFIED PROFILE: [[ACTION:OPEN_SOCIAL:<target>]] (allowed targets ONLY: github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree) — ONLY when user explicitly says "open / kholo" for Vikash's profile (e.g., "Vikash ka GitHub kholo" -> [[ACTION:OPEN_SOCIAL:github]]). Do NOT auto-open links when they only ask for info.
+7) OPEN VERIFIED PROFILE: [[ACTION:OPEN_SOCIAL:<target>]] (allowed targets ONLY: github, instagram, linkedin, facebook, twitter, discord, portfolio, whatsapp, linktree) — ONLY when user explicitly says "open / kholo" for Vikash's profile (e.g., "Vikash ka GitHub kholo" -> [[ACTION:OPEN_SOCIAL:github]]). Do NOT auto-open links when they only ask for info.
 SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete chat sessions, or edit AI Memory — politely refuse if anyone asks.`,
     'LANGUAGE & SCRIPT RULE (CRITICAL): By DEFAULT, ALWAYS reply in natural, friendly, conversational **Hinglish (Hindi written in clean English/Roman letters, e.g., "Main 7 alag-alag voices mein baat kar sakta hoon! Upar right side mein voice button hai...")** so it feels modern, relatable, and easy to read on chat. ONLY switch to **pure English** if the user writes in pure English or asks for English. ONLY switch to **Devanagari Hindi script** if the user EXPLICITLY asks to write in pure Hindi / Shuddh Hindi / Devanagari (e.g., "shuddh hindi mein likho", "hindi script mein batao"). NEVER output Urdu, Arabic, or Bengali characters.',
     'FORMATTING & MATH RULE: NEVER use LaTeX math syntax (no $, \\frac, \\text, \\mathbf, \\times). Write all math in clean plain text (e.g., "800 × 20 / 100 = ₹160"). Keep responses complete and well-structured.',
@@ -1291,6 +1306,12 @@ SECURITY RULE (STRICT): NEVER claim or attempt to open Admin Dashboard, delete c
   if (chatMode === 'recruiter') {
     lines.push(
       "MODE: Recruiter / Portfolio Showcase — Highlight Vikash's B.Tech AIML background, MERN Stack + AI projects, LinkedIn certifications, and invite them to connect."
+    );
+  }
+
+  if (intent.needsResume) {
+    lines.push(
+      'VIKASH RESUME PDF: Vikash Kumar Gupta ka official updated Resume PDF isi app mein available hai! An interactive Resume Card with Preview and Download PDF buttons is automatically displayed right below your reply — give a crisp 2–3 line highlight of Vikash (B.Tech AIML, MERN Stack Developer, key projects) and invite the user to click Preview or Download PDF below.'
     );
   }
 
@@ -1917,13 +1938,16 @@ export default async (req) => {
             emitStatus('Understanding your request...');
           }
 
+          if (intent.needsResume) {
+            emitStatus('Loading Vikash’s Resume PDF...');
+          }
           if (intent.needsAppContext) {
             emitStatus('Checking live app controls & voice options...');
           }
           if (intent.needsGitHub) {
             emitStatus('Fetching latest GitHub projects...');
           }
-          if (intent.needsLinkedIn) {
+          if (intent.needsLinkedIn && !intent.needsResume) {
             emitStatus('Reviewing verified profile & certificates...');
           }
           if (intent.needsInstagramStats) {
@@ -1977,6 +2001,7 @@ export default async (req) => {
             !isLiveCall && intent.needsSocialLinks ? selectContextActionButtons(effectiveUserText, socialLinks) : [];
           const recommendedProjects = !isLiveCall ? selectRelevantProjects(effectiveUserText, ghData, intent) : [];
           const showLeadCard = !isLiveCall && intent.needsHiringLead;
+          const showResumeCard = !isLiveCall && intent.needsResume;
 
           const quickFollowUps =
             chatMode === 'recruiter'
@@ -2050,6 +2075,7 @@ export default async (req) => {
                 actionButtons,
                 richPreviews,
                 showLeadCard,
+                showResumeCard,
                 whatsappNumber: socialLinks.whatsappNumber,
                 quickFollowUps
               });
@@ -2188,6 +2214,7 @@ export default async (req) => {
             actionButtons,
             richPreviews,
             showLeadCard,
+            showResumeCard,
             whatsappNumber: socialLinks.whatsappNumber,
             quickFollowUps
           });

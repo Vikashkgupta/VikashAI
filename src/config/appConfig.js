@@ -10,7 +10,9 @@ export const API_ENDPOINTS = {
 };
 
 export const APP_CONFIG = {
-  AVATAR_URL: 'https://github.com/Vikashkgupta.png',
+  AVATAR_URL: '/avatar.jpg',
+  RESUME_URL: '/Vikash_Kumar_Gupta_Resume.pdf',
+  RESUME_FILENAME: 'Vikash_Kumar_Gupta_Resume.pdf',
   DEFAULT_WHATSAPP_NUMBER: '919931890824',
   FALLBACK_WELCOME: 'Namaste! Main Vikash AI hoon — kya help karoon?'
 };

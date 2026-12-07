@@ -19,7 +19,12 @@ import {
   getDeviceContext
 } from './utils/speechUtils';
 import LinkPreviewList from './components/LinkPreview';
-import FormattedMessage, { ActionChipIcon, ConnectLeadCard } from './components/FormattedMessage';
+import FormattedMessage, {
+  ActionChipIcon,
+  ConnectLeadCard,
+  ResumeCard,
+  ResumePreviewModal
+} from './components/FormattedMessage';
 import LiveCallOverlay from './components/LiveCallOverlay';
 import AdminModal from './components/AdminModal';
 import {
@@ -132,6 +137,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState('');
 
   const [showAdminModal, setShowAdminModal] = useState(false);
+  const [showResumeModal, setShowResumeModal] = useState(false);
   const [cachedGeoStr, setCachedGeoStr] = useState('');
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [promptMenu, setPromptMenu] = useState(null);
@@ -243,7 +249,7 @@ export default function App() {
       features: [
         `Multi-Voice AI Audio (${VOICE_OPTIONS.length} selectable voices — switchable directly by voice or chat command)`,
         'Hands-Free Live Voice Call Mode with animated Misty Orb, Tap-to-Interrupt, Smart Idle Auto-Disconnect & Voice-Controlled Mute/Hangup',
-        'AI Action Powers: Start New Chat, Start Live Call, Open Gallery/Camera, Copy Last Reply/Code, Download Last Image, Open Verified Profiles, Share App',
+        'AI Action Powers: Start New Chat, Start Live Call, Open Gallery/Camera, Preview/Download Resume PDF, Copy Last Reply/Code, Download Last Image, Open Verified Profiles, Share App',
         'Voice Typing (Speech-to-Text mic inside input bar)',
         `Multi-Image Vision & Doubt Solving (Upload up to ${MAX_ATTACH_IMAGES} photos via Upload, Camera, Ctrl+V Paste, or Drag & Drop)`,
         'Built-in HD Image Generation (FLUX.1) & Fast Web Image Search (Wikimedia / Wikipedia)',
@@ -430,6 +436,7 @@ export default function App() {
                 actionButtons: [],
                 richPreviews: [],
                 showLeadCard: false,
+                showResumeCard: false,
                 isError: false,
                 isStreaming: false
               }));
@@ -1045,70 +1052,86 @@ export default function App() {
     }
   };
 
-  const scheduleLiveIdleCheck = (stageOverride) => {
-    clearLiveIdleTimers(false);
-    if (typeof stageOverride === 'number') {
-      liveIdleStageRef.current = stageOverride;
-    }
-    if (
-      !liveCallActiveRef.current ||
-      liveMutedRef.current ||
-      isSendingRef.current ||
-      liveQueuePlayingRef.current ||
-      pendingEndCallAfterSpeechRef.current
-    ) {
-      return;
-    }
+  const handleOpenResumePreview = () => {
+    trackLinkClick('Preview Resume PDF', APP_CONFIG.RESUME_URL);
+    setShowResumeModal(true);
+  };
 
-    const stage = liveIdleStageRef.current;
-    if (stage >= 2) return;
+  const handleDownloadResume = () => {
+    trackLinkClick('Download Resume PDF', APP_CONFIG.RESUME_URL);
+    showToast('Downloading Resume PDF...');
+    const a = document.createElement('a');
+    a.href = APP_CONFIG.RESUME_URL;
+    a.download = APP_CONFIG.RESUME_FILENAME;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
 
-    const delayMs = stage === 0 ? 12000 : 15000;
-    liveIdleTimerRef.current = setTimeout(() => {
-      liveIdleTimerRef.current = null;
-      if (
-        !liveCallActiveRef.current ||
-        liveMutedRef.current ||
-        isSendingRef.current ||
-        liveQueuePlayingRef.current ||
-        liveDraftTranscriptRef.current.trim()
-      ) {
+  const handleShareApp = async () => {
+    const shareUrl =
+      typeof window !== 'undefined' ? window.location.origin : 'https://vikashaiai.netlify.app';
+    const shareData = {
+      title: 'Vikash AI — Personal Assistant',
+      text: 'Check out Vikash AI — Personal AI Assistant with Multi-Voice, Live Call & Vision!',
+      url: shareUrl
+    };
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+        showToast('Shared successfully!');
         return;
       }
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('App link copied to clipboard!');
+    } catch {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('App link copied to clipboard!');
+      } catch {
+        showToast('Could not share link');
+      }
+    }
+  };
 
-      if (liveIdleStageRef.current === 0) {
+  const scheduleLiveIdleCheck = (nextStage = liveIdleStageRef.current) => {
+    clearLiveIdleTimers(false);
+    if (!liveCallActiveRef.current || liveMutedRef.current) return;
+
+    liveIdleStageRef.current = nextStage;
+
+    if (nextStage === 0) {
+      liveIdleTimerRef.current = setTimeout(() => {
+        if (
+          !liveCallActiveRef.current ||
+          liveMutedRef.current ||
+          isSendingRef.current ||
+          liveQueuePlayingRef.current ||
+          liveDraftTranscriptRef.current.trim()
+        ) {
+          return;
+        }
         liveIdleStageRef.current = 1;
         enqueueLiveSentence('Hello, main sun raha hoon — boliye kya help karoon?');
-      } else if (liveIdleStageRef.current === 1) {
+      }, 12000);
+    } else if (nextStage === 1) {
+      liveIdleTimerRef.current = setTimeout(() => {
+        if (
+          !liveCallActiveRef.current ||
+          liveMutedRef.current ||
+          isSendingRef.current ||
+          liveQueuePlayingRef.current ||
+          liveDraftTranscriptRef.current.trim()
+        ) {
+          return;
+        }
         liveIdleStageRef.current = 2;
         pendingEndCallAfterSpeechRef.current = true;
         pendingEndCallReasonRef.current = 'Call ended due to inactivity';
         enqueueLiveSentence(
           'Lagta hai aap busy hain — main abhi call disconnect kar raha hoon, zaroorat ho toh phir tap kar lena.'
         );
-      }
-    }, delayMs);
-  };
-
-  const handleShareApp = async () => {
-    const shareUrl = typeof window !== 'undefined' ? window.location.origin : 'https://vikashaiai.netlify.app';
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: 'Vikash AI — Personal Assistant',
-          text: 'Check out Vikash AI — Personal AI Assistant by Vikash Kumar Gupta!',
-          url: shareUrl
-        });
-        return;
-      }
-    } catch (err) {
-      if (err?.name === 'AbortError') return;
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      showToast('App link copied to clipboard!');
-    } catch {
-      showToast(shareUrl);
+      }, 15000);
     }
   };
 
@@ -1213,6 +1236,14 @@ export default function App() {
         pendingPostTurnActionRef.current = { action: 'share_app' };
         break;
       }
+      case 'open_resume': {
+        pendingPostTurnActionRef.current = { action: 'open_resume' };
+        break;
+      }
+      case 'download_resume': {
+        pendingPostTurnActionRef.current = { action: 'download_resume' };
+        break;
+      }
       default:
         break;
     }
@@ -1239,6 +1270,10 @@ export default function App() {
       setTimeout(() => cameraInputRef.current?.click(), 180);
     } else if (pending.action === 'share_app') {
       handleShareApp();
+    } else if (pending.action === 'open_resume') {
+      handleOpenResumePreview();
+    } else if (pending.action === 'download_resume') {
+      handleDownloadResume();
     }
   };
 
@@ -2019,6 +2054,7 @@ export default function App() {
           actionButtons: [],
           richPreviews: [],
           showLeadCard: false,
+          showResumeCard: false,
           isError: false,
           isStreaming: true
         }
@@ -2097,6 +2133,7 @@ export default function App() {
                 actionButtons: finalPayload?.actionButtons || [],
                 richPreviews: finalPayload?.richPreviews || [],
                 showLeadCard: Boolean(finalPayload?.showLeadCard),
+                showResumeCard: Boolean(finalPayload?.showResumeCard),
                 whatsappNumber: finalPayload?.whatsappNumber || APP_CONFIG.DEFAULT_WHATSAPP_NUMBER,
                 isError: isErr,
                 retryPrompt: isErr ? trimmed : '',
@@ -2252,15 +2289,21 @@ export default function App() {
           onClick={handleSecretLogoTap}
           data-ui-control="Vikash AI Avatar & Header Logo"
           data-ui-location="Top-left of the header bar"
-          data-ui-color="Circular profile photo (loaded from GitHub avatar URL) with dark neutral ring"
+          data-ui-color="Circular profile photo (loaded instantly from local /avatar.jpg) with soft neutral ring"
           data-ui-purpose="Shows Vikash AI branding (secretly opens Admin Dashboard on 10 quick taps)"
           className="flex items-center gap-2.5 min-w-0 text-left focus:outline-none select-none"
         >
-          <div className="w-8 h-8 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200/80 shadow-2xs">
+          <div
+            className={`w-8 h-8 rounded-full overflow-hidden flex items-center justify-center flex-shrink-0 ring-1 ring-neutral-200/80 shadow-2xs ${
+              avatarError ? 'bg-neutral-900' : 'bg-neutral-100'
+            }`}
+          >
             {!avatarError ? (
               <img
                 src={APP_CONFIG.AVATAR_URL}
                 alt="Vikash AI"
+                loading="eager"
+                decoding="async"
                 onError={() => setAvatarError(true)}
                 className="w-full h-full object-cover"
               />
@@ -2387,11 +2430,17 @@ export default function App() {
       >
         {isFreshChat ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center w-full max-w-xl mx-auto px-2 pb-10 space-y-5">
-            <div className="w-14 h-14 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center ring-4 ring-neutral-100 shadow-sm">
+            <div
+              className={`w-14 h-14 rounded-full overflow-hidden flex items-center justify-center ring-4 ring-neutral-100 shadow-sm ${
+                avatarError ? 'bg-neutral-900' : 'bg-neutral-100'
+              }`}
+            >
               {!avatarError ? (
                 <img
                   src={APP_CONFIG.AVATAR_URL}
                   alt="Vikash AI"
+                  loading="eager"
+                  decoding="async"
                   onError={() => setAvatarError(true)}
                   className="w-full h-full object-cover"
                 />
@@ -2491,11 +2540,17 @@ export default function App() {
 
               return (
                 <div key={msg.id} className="flex items-start gap-2.5 sm:gap-3">
-                  <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80">
+                  <div
+                    className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80 ${
+                      avatarError ? 'bg-neutral-900' : 'bg-neutral-100'
+                    }`}
+                  >
                     {!avatarError ? (
                       <img
                         src={APP_CONFIG.AVATAR_URL}
                         alt="Vikash AI"
+                        loading="eager"
+                        decoding="async"
                         onError={() => setAvatarError(true)}
                         className="w-full h-full object-cover"
                       />
@@ -2600,6 +2655,13 @@ export default function App() {
                       />
                     )}
 
+                    {msg.showResumeCard && !msg.isStreaming && (
+                      <ResumeCard
+                        onPreview={handleOpenResumePreview}
+                        onDownload={handleDownloadResume}
+                      />
+                    )}
+
                     {msg.showLeadCard && !msg.isStreaming && (
                       <ConnectLeadCard
                         whatsappNumber={msg.whatsappNumber}
@@ -2679,11 +2741,18 @@ export default function App() {
 
             {isLoading && (
               <div className="flex items-start gap-2.5 sm:gap-3">
-                <div className="w-7 h-7 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80">
+                <div
+                  className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-neutral-200/80 ${
+                    avatarError ? 'bg-neutral-900' : 'bg-neutral-100'
+                  }`}
+                >
                   {!avatarError ? (
                     <img
                       src={APP_CONFIG.AVATAR_URL}
                       alt="Vikash AI"
+                      loading="eager"
+                      decoding="async"
+                      onError={() => setAvatarError(true)}
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -3088,6 +3157,12 @@ export default function App() {
         image={lightboxImage}
         onClose={() => setLightboxImage(null)}
         onRegenerateHD={(origPrompt) => runImageEngineFlow(origPrompt, 'generate', true)}
+      />
+
+      <ResumePreviewModal
+        isOpen={showResumeModal}
+        onClose={() => setShowResumeModal(false)}
+        onDownload={handleDownloadResume}
       />
 
       <AdminModal
