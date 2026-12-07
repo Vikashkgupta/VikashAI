@@ -1,5 +1,5 @@
 // File: src/App.jsx
-// Vikash AI — Centered Welcome Screen, Real-Time Slide-Up Thinking Status Ticker & Copy/Edit/Regenerate/Google Search Menu
+// Vikash AI — English/Roman Voice Recognition (en-IN), Clean English UI, Centered Welcome & Live Status Ticker
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
@@ -320,7 +320,6 @@ export default function App() {
         }
       } catch {}
 
-      // Fresh chat: keep messages empty so Centered Welcome Screen displays cleanly
       try {
         const wRes = await fetch(API_ENDPOINTS.CHAT, {
           method: 'POST',
@@ -393,7 +392,7 @@ export default function App() {
     const currentCount = pendingImagesRef.current.length;
     const slotsLeft = MAX_ATTACH_IMAGES - currentCount;
     if (slotsLeft <= 0) {
-      showToast(`Limit full — ek baar mein max ${MAX_ATTACH_IMAGES} images hi upload kar sakte hain`, 3400);
+      showToast(`Limit reached — max ${MAX_ATTACH_IMAGES} images per upload`, 3400);
       return;
     }
 
@@ -408,9 +407,9 @@ export default function App() {
       setPendingImages((prev) => [...prev, ...compressedList].slice(0, MAX_ATTACH_IMAGES));
       if (exceeded) {
         showToast(
-          `Max ${MAX_ATTACH_IMAGES} images limit hai — ${accepted.length} add ho gayi, baaki ${
+          `Max ${MAX_ATTACH_IMAGES} images allowed — added ${accepted.length}, skipped ${
             files.length - accepted.length
-          } skip kar di gayi`,
+          }`,
           3800
         );
       } else {
@@ -422,7 +421,7 @@ export default function App() {
       }
       setTimeout(() => inputTextareaRef.current?.focus(), 40);
     } catch {
-      showToast('Kuch images load nahi ho saki');
+      showToast('Some images could not be loaded');
     }
   };
 
@@ -504,7 +503,7 @@ export default function App() {
     setShowAttachMenu(false);
     try {
       if (!navigator.clipboard?.read) {
-        showToast('Image paste karne ke liye input box mein Ctrl+V dabayein');
+        showToast('Press Ctrl+V in the input box to paste an image');
         inputTextareaRef.current?.focus();
         return;
       }
@@ -521,10 +520,10 @@ export default function App() {
       if (imageFiles.length > 0) {
         await handleImageFilesPicked(imageFiles);
       } else {
-        showToast('Clipboard mein koi image nahi mili');
+        showToast('No image found in clipboard');
       }
     } catch {
-      showToast('Clipboard permission nahi mili — seedhe Ctrl+V karke paste karein');
+      showToast('Clipboard access denied — press Ctrl+V directly to paste');
       inputTextareaRef.current?.focus();
     }
   };
@@ -801,13 +800,13 @@ export default function App() {
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast('Voice typing ke liye Chrome browser use karein');
+      showToast('Please use Chrome browser for voice typing');
       return;
     }
 
     try {
       const rec = new SpeechRecognition();
-      rec.lang = 'hi-IN';
+      rec.lang = 'en-IN';
       rec.interimResults = true;
       rec.continuous = false;
       speechRecognitionRef.current = rec;
@@ -885,14 +884,14 @@ export default function App() {
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast('Live Call ke liye Chrome/Edge browser use karein');
+      showToast('Please use Chrome or Edge browser for Live Call');
       stopLiveCall();
       return;
     }
 
     try {
       const rec = new SpeechRecognition();
-      rec.lang = 'hi-IN';
+      rec.lang = 'en-IN';
       rec.continuous = true;
       rec.interimResults = true;
       liveRecognitionRef.current = rec;
@@ -1039,7 +1038,7 @@ export default function App() {
         {
           id: 'b-' + Date.now(),
           sender: 'bot',
-          text: 'Is chat mein abhi koi purani generated image nahi mili. Aap bas bataiye kaunsi image banwani hai, main abhi Full HD mein generate kar doonga!',
+          text: 'No previously generated image was found in this chat. Just tell me what you want to create and I will generate it in Full HD!',
           recommendedProjects: [],
           actionButtons: [],
           richPreviews: [],
@@ -1053,7 +1052,6 @@ export default function App() {
 
     const latestCard = prevImageMsgs[prevImageMsgs.length - 1].imageCard;
     const isArchived = Boolean(latestCard.isArchived);
-    const hasMultiple = prevImageMsgs.length > 1;
 
     setMessages((prev) => [
       ...prev,
@@ -1061,10 +1059,8 @@ export default function App() {
         id: 'recall-' + Date.now(),
         sender: 'bot',
         text: isArchived
-          ? hasMultiple
-            ? 'Meri history mein yeh sabse latest image mili hai (low-quality preview). Kya aap isi image ki baat kar rahe hain? Agar haan, toh neeche click karein — main ise abhi Full HD mein regenerate kar doonga!'
-            : 'Mere paas abhi iska low-quality preview hi save hai. Kya yahi wali image chahiye? Confirm karein toh main ise abhi Full HD mein dobara bana doon!'
-          : 'Yeh rahi aapki pichli HD image — aap ise Full View mein dekh sakte hain ya HD mein download kar sakte hain:',
+          ? 'Here is the saved low-res preview from your history. Click below if you want me to regenerate it in Full HD:'
+          : 'Here is your previous HD image — you can open Full View or download it in HD:',
         imageCard: { ...latestCard },
         recommendedProjects: [],
         actionButtons: [],
@@ -1171,7 +1167,7 @@ export default function App() {
           isArchived: false
         };
 
-        const botReplyText = data.mode === 'ai' ? 'Yeh rahi aapki HD image:' : '';
+        const botReplyText = data.mode === 'ai' ? 'Here is your HD image:' : '';
 
         setMessages((prev) =>
           prev.map((m) =>
@@ -1238,8 +1234,8 @@ export default function App() {
                   error:
                     data?.error ||
                     (mode === 'search'
-                      ? 'Is topic ki clear web image nahi mil saki. Kya aap chahte hain ki main ise AI se khud bana doon?'
-                      : 'Image generate nahi ho saki. Please ek baar phir try karein.'),
+                      ? 'Could not find a clear web image for this topic. Would you like AI to generate it instead?'
+                      : 'Could not generate the image. Please try again.'),
                   originalPrompt: trimmed
                 },
                 isStreaming: false
@@ -1258,7 +1254,7 @@ export default function App() {
                 imageCard: {
                   loading: false,
                   mode,
-                  error: 'Network error ki wajah se image load nahi ho saki. Please phir se try karein.',
+                  error: 'Network error while loading image. Please try again.',
                   originalPrompt: trimmed
                 },
                 isStreaming: false
@@ -1620,9 +1616,9 @@ export default function App() {
                 />
               </svg>
             </div>
-            <div className="text-sm font-semibold text-neutral-900">Yahan images drop karein</div>
+            <div className="text-sm font-semibold text-neutral-900">Drop images here</div>
             <div className="text-xs text-neutral-500">
-              Max {MAX_ATTACH_IMAGES} photos ek saath upload kar sakte hain
+              Upload up to {MAX_ATTACH_IMAGES} images at once
             </div>
           </div>
         </div>
@@ -1762,7 +1758,6 @@ export default function App() {
         className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 flex flex-col"
       >
         {isFreshChat ? (
-          /* Centered Modern Welcome Screen (Disappears as soon as user starts chatting) */
           <div className="flex-1 flex flex-col items-center justify-center text-center max-w-xl mx-auto px-2 pb-10 space-y-5">
             <div className="w-14 h-14 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center ring-4 ring-neutral-100 shadow-sm">
               {!avatarError ? (

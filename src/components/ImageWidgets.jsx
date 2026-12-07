@@ -1,5 +1,5 @@
 // File: src/components/ImageWidgets.jsx
-// Vikash AI — Image Intent, Try-On/Reference Generation Detector, Multi-Image Compressor, Mini-Game Loader & HD Lightbox
+// Vikash AI — Image Intent, Try-On/Reference Generation Detector, Multi-Image Compressor, Mini-Game Loader & HD Lightbox (100% English UI)
 
 import React, { useState, useEffect, useRef } from 'react';
 
@@ -387,7 +387,7 @@ export function PaddleBounceLoader({ mode = 'generate' }) {
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-2 h-2 rounded-full bg-blue-600 animate-ping flex-shrink-0" />
           <span className="text-[11.5px] font-semibold text-neutral-800 truncate">
-            {mode === 'search' ? 'इमेज खोज रहा हूँ...' : 'HD इमेज बना रहा है...'}
+            {mode === 'search' ? 'Searching image...' : 'Generating HD image...'}
           </span>
         </div>
         <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-neutral-500 flex-shrink-0">
@@ -404,7 +404,7 @@ export function PaddleBounceLoader({ mode = 'generate' }) {
           className="w-[280px] h-[190px] max-w-full rounded-xl border border-neutral-200/70 touch-none cursor-ew-resize"
         />
         <p className="text-[10.5px] text-neutral-400 mt-1.5">
-          इमेज तैयार होने तक स्लाइडर हिलाकर बॉल को नीचे गिरने से बचाएँ
+          Move the paddle to keep the ball bouncing while your image loads
         </p>
       </div>
     </div>
@@ -424,7 +424,7 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
     return (
       <div className="max-w-sm rounded-2xl border border-neutral-200 bg-neutral-50 p-3.5 space-y-2">
         <p className="text-xs text-neutral-700 leading-relaxed">
-          {imageCard.error || 'इमेज लोड नहीं हो सकी।'}
+          {imageCard.error || 'Could not load image.'}
         </p>
         {imageCard.originalPrompt && onGenerateWithAI && (
           <button
@@ -433,7 +433,7 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
             onClick={() => onGenerateWithAI(imageCard.originalPrompt)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium disabled:opacity-40 transition-colors"
           >
-            <span>HD में AI से बनवाएँ ✨</span>
+            <span>Generate in HD with AI ✨</span>
           </button>
         )}
       </div>
@@ -493,7 +493,7 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
 
         {isWeb && (
           <p className="text-[11.5px] text-neutral-600 leading-relaxed">
-            यह इमेज मैंने{' '}
+            Sourced from{' '}
             {imageCard.sourceUrl ? (
               <a
                 href={imageCard.sourceUrl}
@@ -505,14 +505,14 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
               </a>
             ) : (
               <span className="font-medium">{imageCard.sourceName || 'Internet'}</span>
-            )}{' '}
-            से लाकर दिखाई है। अगर आप इसे AI से बनवाना चाहते हैं, तो नीचे क्लिक करें।
+            )}
+            . Want a custom AI-generated version instead? Click below.
           </p>
         )}
 
         {isArchivedAI && (
           <p className="text-[11.5px] text-amber-800 bg-amber-50 border border-amber-200/70 rounded-xl px-2.5 py-2 leading-relaxed">
-            यह सेव किया गया लो-क्वालिटी प्रीव्यू है। क्या यही वाली इमेज चाहिए? कन्फ़र्म करें तो मैं इसे अभी <strong>Full HD</strong> में रीजेनरेट कर दूँ!
+            This is a saved low-res preview. Click below to regenerate it in <strong>Full HD</strong>!
           </p>
         )}
 
@@ -578,7 +578,7 @@ export function ChatImageCard({ imageCard, onOpenLightbox, onGenerateWithAI, dis
                   : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80'
               }`}
             >
-              <span>{isArchivedAI ? 'हाँ, HD में रीजेनरेट करें ✨' : 'AI से बनवाएँ ✨'}</span>
+              <span>{isArchivedAI ? 'Regenerate in HD ✨' : 'Generate with AI ✨'}</span>
             </button>
           )}
         </div>
@@ -621,7 +621,7 @@ export function ImageLightbox({ image, onClose, onRegenerateHD }) {
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-blue-600 text-white text-xs font-semibold hover:bg-blue-500 transition-colors"
             >
-              <span>HD में रीजेनरेट करें ✨</span>
+              <span>Regenerate in HD ✨</span>
             </button>
           )}
           <button

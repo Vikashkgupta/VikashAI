@@ -1,5 +1,5 @@
 // File: src/components/AdminModal.jsx
-// Vikash AI — Admin Dashboard (Lock Screen, Visitor Chat Monitor with Archived Image Previews & Live AI Memory)
+// Vikash AI — Admin Dashboard (100% English UI, en-IN Voice Type & Archived Image Viewer)
 
 import React, { useState, useEffect, useRef } from 'react';
 import { API_ENDPOINTS, APP_CONFIG } from '../config/appConfig';
@@ -63,7 +63,7 @@ export default function AdminModal({
         setAdminData(data);
       }
     } catch {
-      setAdminError('सर्वर से कनेक्ट नहीं हो सका');
+      setAdminError('Could not connect to server');
     } finally {
       setAdminLoading(false);
     }
@@ -103,11 +103,11 @@ export default function AdminModal({
     try {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRecognition) {
-        onShowToast?.('वॉइस टाइपिंग के लिए Chrome ब्राउज़र का उपयोग करें');
+        onShowToast?.('Please use Chrome browser for voice typing');
         return;
       }
       const recognition = new SpeechRecognition();
-      recognition.lang = 'hi-IN';
+      recognition.lang = 'en-IN';
       recognition.interimResults = false;
       setIsNoteListening(true);
       recognition.onresult = (e) => {
@@ -115,7 +115,7 @@ export default function AdminModal({
         setIsNoteListening(false);
         if (spoken) {
           setNoteDraft((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
-          onShowToast?.('टेक्स्ट बॉक्स में लिख दिया गया — अब चेक करके Save करें');
+          onShowToast?.('Transcribed — review and click Save');
         }
       };
       recognition.onerror = () => setIsNoteListening(false);
@@ -155,15 +155,15 @@ export default function AdminModal({
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        onShowToast?.(data.error || 'सेव करने में समस्या आई');
+        onShowToast?.(data.error || 'Failed to save note');
       } else {
-        onShowToast?.(editingNoteId ? 'नोट अपडेट हो गया!' : 'AI Memory में सेव हो गया!');
+        onShowToast?.(editingNoteId ? 'Note updated!' : 'Saved to AI Memory!');
         setNoteDraft('');
         setEditingNoteId(null);
         fetchAdminStats();
       }
     } catch {
-      onShowToast?.('नेटवर्क एरर आया');
+      onShowToast?.('Network error occurred');
     } finally {
       setIsSavingNote(false);
     }

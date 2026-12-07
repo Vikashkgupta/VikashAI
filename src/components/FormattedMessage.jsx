@@ -1,5 +1,5 @@
 // File: src/components/FormattedMessage.jsx
-// Vikash AI — Rich Message Formatter, Smart Boxes, Action Icons & Lead Card
+// Vikash AI — Rich Message Formatter, Smart Boxes, Action Icons & Lead Card (100% English UI)
 
 import React, { useState } from 'react';
 import { APP_CONFIG } from '../config/appConfig';
@@ -51,13 +51,11 @@ function renderInlineMarkdown(line) {
     return `[[LINKTOKEN_${idx}]]`;
   };
 
-  // 1. Markdown links: [label](url)
   const step1 = String(line || '').replace(
     /\[([^\]]+)\]\(((?:https?:\/\/|tel:|mailto:)[^)\s]+)\)/gi,
     (_, label, href) => pushToken(label, href)
   );
 
-  // 2. Bare URLs: https://..., http://..., www....
   const step2 = step1.replace(
     /\b((?:https?:\/\/|www\.)[^\s<>"'()]+(?:\([^\s<>"']*\))?)/gi,
     (match) => {
@@ -68,7 +66,6 @@ function renderInlineMarkdown(line) {
     }
   );
 
-  // 3. Bare emails
   const step3 = step2.replace(/\b([\w.+-]+@[\w-]+\.[\w.-]+)\b/g, (email) =>
     pushToken(email, `mailto:${email}`)
   );
@@ -235,7 +232,6 @@ function parseSmartBlocks(rawText) {
   while (i < lines.length) {
     const trimmed = lines[i].trim();
 
-    // 1. Fenced Code Block (```lang ... ```) — Copyable
     const codeOpen = trimmed.match(/^```([a-zA-Z0-9_+#.-]*)\s*$/);
     if (codeOpen) {
       flushText();
@@ -251,7 +247,6 @@ function parseSmartBlocks(rawText) {
       continue;
     }
 
-    // 2. Smart Box (:::copy | :::math | :::tip | :::warning | :::note | :::quote)
     const boxOpen = trimmed.match(/^:::(copy|math|tip|warning|note|quote)(?:\s+(.*))?$/i);
     if (boxOpen) {
       flushText();
@@ -268,7 +263,6 @@ function parseSmartBlocks(rawText) {
       continue;
     }
 
-    // 3. Markdown Table (| col1 | col2 |) — Visual-only
     if (
       trimmed.startsWith('|') &&
       trimmed.endsWith('|') &&
@@ -446,7 +440,7 @@ export default function FormattedMessage({ text }) {
             >
               <div className="text-xs font-semibold flex items-center gap-1.5">
                 <span>{isWarn ? '⚠️' : '💡'}</span>
-                <span>{block.title || (isWarn ? 'ध्यान दें' : 'खास टिप')}</span>
+                <span>{block.title || (isWarn ? 'Note' : 'Pro Tip')}</span>
               </div>
               <div className="text-[13.5px] text-neutral-800 space-y-1">
                 {renderPlainLines(block.lines, `callout-${bIdx}`)}
@@ -477,7 +471,7 @@ export function ConnectLeadCard({
   const handleSendLead = (e) => {
     e.preventDefault();
     const cleanNum = String(whatsappNumber || APP_CONFIG.DEFAULT_WHATSAPP_NUMBER).replace(/[^\d]/g, '');
-    const msg = `Namaste Vikash! Main ${leadName || 'Visitor'} bol raha hoon.\nPurpose: ${leadPurpose}${
+    const msg = `Hi Vikash! I'm ${leadName || 'a visitor'}.\nPurpose: ${leadPurpose}${
       leadNote.trim() ? `\nDetails: ${leadNote.trim()}` : ''
     }`;
     const url = `https://wa.me/${cleanNum}?text=${encodeURIComponent(msg)}`;
@@ -501,7 +495,7 @@ export function ConnectLeadCard({
           type="text"
           value={leadName}
           onChange={(e) => setLeadName(e.target.value)}
-          placeholder="आपका नाम"
+          placeholder="Your name"
           className="px-2.5 py-1.5 rounded-lg bg-white border border-neutral-200 text-xs text-neutral-900 focus:outline-none"
         />
         <select
@@ -518,7 +512,7 @@ export function ConnectLeadCard({
         type="text"
         value={leadNote}
         onChange={(e) => setLeadNote(e.target.value)}
-        placeholder="छोटा संदेश (जैसे: React project या role details)"
+        placeholder="Short message (e.g., React project or role details)"
         className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-neutral-200 text-xs text-neutral-900 focus:outline-none"
       />
       <button
