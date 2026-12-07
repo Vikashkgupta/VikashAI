@@ -1,13 +1,14 @@
 // File: src/App.jsx
-// Vikash AI — Live Call Duplicate Guard, Sync Send Lock, English Voice (en-IN) & Live Status Ticker
+// Vikash AI — Multi-Voice Personas Icon, Smooth Slow-Motion Auto-Scroll, Instant 0ms Greeting & Unified Session Flow
 
 import React, { useState, useEffect, useRef } from 'react';
 import { VIKASH_CUSTOM_KNOWLEDGE } from './data/customKnowledge';
 import {
   API_ENDPOINTS,
   APP_CONFIG,
-  INITIAL_CHIPS,
   VOICE_OPTIONS,
+  pickBalancedSuggestions,
+  getDynamicWelcomeGreeting,
   getOrCreateSessionId,
   getDetectedChatMode
 } from './config/appConfig';
@@ -90,16 +91,20 @@ function ThinkingIndicator({ statusText = '' }) {
 }
 
 export default function App() {
-  const [sessionId, setSessionId] = useState(() => getOrCreateSessionId());
+  const [sessionId] = useState(() => getOrCreateSessionId());
   const [chatMode] = useState(() => getDetectedChatMode());
   const [visitorName, setVisitorName] = useState('Visitor');
   const [messages, setMessages] = useState([]);
-  const [welcomeGreeting, setWelcomeGreeting] = useState(APP_CONFIG.FALLBACK_WELCOME);
+  const [welcomeGreeting, setWelcomeGreeting] = useState(() =>
+    getDynamicWelcomeGreeting(getDetectedChatMode())
+  );
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [thinkingStatus, setThinkingStatus] = useState('');
   const [streamingMsgId, setStreamingMsgId] = useState(null);
-  const [quickFollowUps, setQuickFollowUps] = useState(INITIAL_CHIPS);
+  const [welcomeSuggestions, setWelcomeSuggestions] = useState(() =>
+    pickBalancedSuggestions(getDetectedChatMode())
+  );
 
   const [selectedVoice, setSelectedVoice] = useState(() => {
     try {
@@ -135,7 +140,12 @@ export default function App() {
   const selectedVoiceRef = useRef(selectedVoice);
   const isSendingRef = useRef(false);
   const chatScrollRef = useRef(null);
+  const chatContentRef = useRef(null);
   const messagesEndRef = useRef(null);
+  const autoScrollEnabledRef = useRef(true);
+  const smoothScrollRafRef = useRef(null);
+  const isProgrammaticScrollRef = useRef(false);
+  const userTouchScrollingRef = useRef(false);
   const inputTextareaRef = useRef(null);
   const voiceMenuRef = useRef(null);
   const abortControllerRef = useRef(null);
@@ -213,9 +223,8 @@ export default function App() {
         `Multi-Voice AI Audio (${VOICE_OPTIONS.length} selectable voices with Listen button under every reply)`,
         'Hands-Free Live Voice Call Mode with animated Misty Orb & Tap-to-Interrupt',
         'Voice Typing (Speech-to-Text mic inside input bar)',
-        `Multi-Image Vision Analysis (Upload up to ${MAX_ATTACH_IMAGES} images via Upload, Camera, Ctrl+V Paste, or Drag & Drop)`,
-        'Built-in HD Image Generation (FLUX.1 HD) + Photo-Guided Virtual Try-On + Interactive Paddle Bounce Mini-Game while generating',
-        'Fast Web Image Search (Wikimedia / Wikipedia HD maps & photos with source link)',
+        `Multi-Image Vision & Doubt Solving (Upload up to ${MAX_ATTACH_IMAGES} photos via Upload, Camera, Ctrl+V Paste, or Drag & Drop)`,
+        'Built-in HD Image Generation (FLUX.1) & Fast Web Image Search (Wikimedia / Wikipedia)',
         'Smart UI Boxes (Copyable Code Blocks, Ready-to-Copy cards, Step-by-Step Math boxes, Tables, Link Previews)',
         'Long-press / Right-click on user messages to Copy, Edit, Regenerate, or Search directly on Google'
       ]
@@ -228,16 +237,92 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToastMsg(''), durationMs);
   };
 
-  const scrollToBottom = (smooth = true) => {
-    requestAnimationFrame(() => {
-      const el = chatScrollRef.current;
-      if (!el) return;
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: smooth ? 'smooth' : 'auto'
-      });
-    });
+  const cancelSmoothScrollAnimation = () => {
+    if (smoothScrollRafRef.current) {
+      cancelAnimationFrame(smoothScrollRafRef.current);
+      smoothScrollRafRef.current = null;
+    }
   };
+
+  const scrollToBottom = (smooth = true, forcePin = false) => {
+    if (forcePin) {
+      autoScrollEnabledRef.current = true;
+    }
+    if (!autoScrollEnabledRef.current && !forcePin) return;
+
+    const el = chatScrollRef.current;
+    if (!el) return;
+
+    if (!smooth) {
+      cancelSmoothScrollAnimation();
+      requestAnimationFrame(() => {
+        const container = chatScrollRef.current;
+        if (!container) return;
+        isProgrammaticScrollRef.current = true;
+        container.scrollTop = container.scrollHeight;
+        requestAnimationFrame(() => {
+          isProgrammaticScrollRef.current = false;
+        });
+      });
+      return;
+    }
+
+    // If a slow-motion glide loop is already running, it will automatically chase the latest scrollHeight
+    if (smoothScrollRafRef.current) return;
+
+    const step = () => {
+      const container = chatScrollRef.current;
+      if (!container || !autoScrollEnabledRef.current) {
+        smoothScrollRafRef.current = null;
+        return;
+      }
+
+      const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      const diff = targetTop - container.scrollTop;
+
+      if (Math.abs(diff) <= 1.2) {
+        isProgrammaticScrollRef.current = true;
+        container.scrollTop = targetTop;
+        requestAnimationFrame(() => {
+          isProgrammaticScrollRef.current = false;
+        });
+        smoothScrollRafRef.current = null;
+        return;
+      }
+
+      // Gentle slow-motion easing (~8.5% of remaining distance per frame for silky smooth glide)
+      const delta = diff > 0 ? Math.max(0.9, diff * 0.085) : Math.min(-0.9, diff * 0.085);
+      isProgrammaticScrollRef.current = true;
+      container.scrollTop += delta;
+      requestAnimationFrame(() => {
+        isProgrammaticScrollRef.current = false;
+      });
+      smoothScrollRafRef.current = requestAnimationFrame(step);
+    };
+
+    smoothScrollRafRef.current = requestAnimationFrame(step);
+  };
+
+  // Automatically glide to the bottom as messages, thinking status, or live call layout updates
+  useEffect(() => {
+    if (messages.length === 0) return;
+    if (autoScrollEnabledRef.current) {
+      scrollToBottom(true);
+    }
+  }, [messages, isLoading, thinkingStatus, isLiveCallActive, liveInterimText]);
+
+  // Also observe dynamic height growth (images, link previews, project cards loading asynchronously)
+  useEffect(() => {
+    const contentEl = chatContentRef.current;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (autoScrollEnabledRef.current) {
+        scrollToBottom(true);
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [isFreshChat]);
 
   useEffect(() => {
     const el = inputTextareaRef.current;
@@ -304,7 +389,6 @@ export default function App() {
             setVisitorName(data.session.visitor_name);
           }
           if (!cancelled && Array.isArray(conv) && conv.length > 0) {
-            // Only restore turns AFTER the latest "new_chat" divider so user always sees only their latest chat
             let lastNewChatIdx = -1;
             for (let i = conv.length - 1; i >= 0; i -= 1) {
               if (conv[i]?.type === 'new_chat' || conv[i]?.role === 'system') {
@@ -332,22 +416,10 @@ export default function App() {
                 isStreaming: false
               }));
               setMessages(restored);
-              setTimeout(() => scrollToBottom(false), 60);
+              setTimeout(() => scrollToBottom(false, true), 60);
               return;
             }
           }
-        }
-      } catch {}
-
-      try {
-        const wRes = await fetch(API_ENDPOINTS.CHAT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ isWelcomeGreeting: true, chatMode })
-        });
-        const wData = wRes.ok ? await wRes.json() : null;
-        if (!cancelled && wData?.welcome) {
-          setWelcomeGreeting(wData.welcome);
         }
       } catch {}
     };
@@ -356,7 +428,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, chatMode]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!showVoiceMenu) return;
@@ -549,17 +621,42 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      cancelSmoothScrollAnimation();
       stopVoiceTyping();
       stopSpeaking();
       stopLiveCall();
     };
   }, []);
 
+  const handleChatWheel = (e) => {
+    if (e.deltaY < -2) {
+      autoScrollEnabledRef.current = false;
+      cancelSmoothScrollAnimation();
+    }
+  };
+
+  const handleChatTouchStart = () => {
+    userTouchScrollingRef.current = true;
+  };
+
+  const handleChatTouchEnd = () => {
+    userTouchScrollingRef.current = false;
+  };
+
   const handleChatScroll = () => {
     const el = chatScrollRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowScrollBottomBtn(distanceFromBottom > 180);
+    setShowScrollBottomBtn(distanceFromBottom > 160);
+
+    if (!isProgrammaticScrollRef.current) {
+      if (distanceFromBottom <= 55) {
+        autoScrollEnabledRef.current = true;
+      } else if (userTouchScrollingRef.current && distanceFromBottom > 80) {
+        autoScrollEnabledRef.current = false;
+        cancelSmoothScrollAnimation();
+      }
+    }
   };
 
   const handleSecretLogoTap = () => {
@@ -677,6 +774,17 @@ export default function App() {
     setPromptMenu(null);
     trackLinkClick('Google Search', googleUrl);
     window.open(googleUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleWelcomeChipClick = (chip) => {
+    if (isBusy || !chip) return;
+    if (chip.action === 'upload') {
+      showToast('Select a photo to ask your doubt');
+      galleryInputRef.current?.click();
+      return;
+    }
+    const promptToSend = typeof chip === 'string' ? chip : chip.prompt || chip.label;
+    if (promptToSend) sendMessage(promptToSend);
   };
 
   const speakWithBrowserFallback = (text) =>
@@ -815,7 +923,6 @@ export default function App() {
       const rec = speechRecognitionRef.current;
       speechRecognitionRef.current = null;
       try {
-        // Detach all handlers BEFORE aborting so no delayed onresult refills the input box after Send
         rec.onresult = null;
         rec.onerror = null;
         rec.onend = null;
@@ -947,7 +1054,6 @@ export default function App() {
       const rec = liveRecognitionRef.current;
       liveRecognitionRef.current = null;
       try {
-        // Detach ALL handlers BEFORE stopping so Android/Brave never fires a late duplicate onresult
         rec.onresult = null;
         rec.onerror = null;
         rec.onend = null;
@@ -974,7 +1080,6 @@ export default function App() {
       lastLiveSentRef.current.text === normalized &&
       now - lastLiveSentRef.current.ts < 2800
     ) {
-      // Ignore accidental duplicate recognition burst
       scheduleLiveRecognitionRestart(250);
       return;
     }
@@ -1074,6 +1179,7 @@ export default function App() {
   const startLiveCall = async () => {
     stopVoiceTyping();
     stopSpeaking();
+    autoScrollEnabledRef.current = true;
     liveCallActiveRef.current = true;
     liveMutedRef.current = false;
     lastLiveSentRef.current = { text: '', ts: 0 };
@@ -1089,6 +1195,7 @@ export default function App() {
     } catch {}
 
     startLiveRecognition();
+    setTimeout(() => scrollToBottom(true, true), 100);
   };
 
   const stopLiveCall = () => {
@@ -1150,7 +1257,7 @@ export default function App() {
   // ---------------- RECALL & DUAL IMAGE ENGINE ----------------
   const handleRecallPreviousImage = (promptText) => {
     const trimmed = String(promptText || '').trim();
-    scrollToBottom();
+    autoScrollEnabledRef.current = true;
     setMessages((prev) => [...prev, { id: 'u-' + Date.now(), sender: 'user', text: trimmed }]);
     setInput('');
 
@@ -1213,12 +1320,13 @@ export default function App() {
     pendingNewChatMarkerRef.current = false;
 
     isSendingRef.current = true;
+    autoScrollEnabledRef.current = true;
+
     const recentHistory = (messagesRef.current || [])
       .filter((m) => !m.isError && m.text)
       .slice(-4)
       .map((m) => ({ role: m.sender === 'user' ? 'user' : 'model', text: m.text }));
 
-    scrollToBottom();
     if (!skipUserBubble) {
       setMessages((prev) => [
         ...prev,
@@ -1415,12 +1523,13 @@ export default function App() {
   };
 
   const handleNewChat = () => {
+    cancelSmoothScrollAnimation();
+    autoScrollEnabledRef.current = true;
     stopVoiceTyping();
     stopSpeaking();
     stopLiveCall();
     isSendingRef.current = false;
 
-    // Keep the SAME sessionId so all chats from this user stay in ONE Supabase row
     const hadPreviousMessages = (messagesRef.current || []).length > 0;
     if (hadPreviousMessages) {
       pendingNewChatMarkerRef.current = true;
@@ -1441,13 +1550,13 @@ export default function App() {
     setPendingImages([]);
     setInput('');
     setThinkingStatus('');
-    setQuickFollowUps(INITIAL_CHIPS);
+    setWelcomeGreeting((prev) => getDynamicWelcomeGreeting(chatMode, prev));
+    setWelcomeSuggestions((prev) => pickBalancedSuggestions(chatMode, prev));
     setMessages([]);
     showToast('New chat started');
   };
 
   const sendMessage = async (textToSend, isRetry = false, options = {}) => {
-    // Stop voice typing IMMEDIATELY so clicking Send while speaking never leaves ghost text in the input box
     stopVoiceTyping();
 
     const trimmed = String(textToSend || '').trim();
@@ -1482,9 +1591,9 @@ export default function App() {
     }
 
     isSendingRef.current = true;
+    autoScrollEnabledRef.current = true;
     const shouldPrependNewChatMarker = pendingNewChatMarkerRef.current;
     pendingNewChatMarkerRef.current = false;
-    scrollToBottom();
 
     if (!isRetry) {
       setMessages((prev) => [
@@ -1643,9 +1752,6 @@ export default function App() {
       if (finalPayload?.detectedVisitorName && finalPayload.detectedVisitorName !== 'Visitor') {
         setVisitorName(finalPayload.detectedVisitorName);
       }
-      if (Array.isArray(finalPayload?.quickFollowUps) && finalPayload.quickFollowUps.length > 0) {
-        setQuickFollowUps(finalPayload.quickFollowUps);
-      }
 
       setMessages((prev) =>
         prev.map((m) =>
@@ -1752,11 +1858,16 @@ export default function App() {
           0% { opacity: 1; transform: translateY(0); }
           100% { opacity: 0; transform: translateY(-10px); }
         }
+        @keyframes vkChipsFadeIn {
+          0% { opacity: 0; transform: translateY(6px); }
+          100% { opacity: 1; transform: translateY(0); }
+        }
         .vk-think-dot-1 { animation: vkThinkDot1 1.4s infinite linear; }
         .vk-think-dot-2 { animation: vkThinkDot2 1.4s infinite linear; }
         .vk-think-dot-3 { animation: vkThinkDot3 1.4s infinite linear; }
         .vk-status-enter { animation: vkStatusSlideIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
         .vk-status-exit { animation: vkStatusSlideOut 0.24s cubic-bezier(0.4, 0, 1, 1) forwards; }
+        .vk-chips-enter { animation: vkChipsFadeIn 0.28s ease-out 0.08s both; }
       `}</style>
 
       {/* Drag & Drop Full-Screen Overlay */}
@@ -1826,9 +1937,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowVoiceMenu((prev) => !prev)}
-              data-ui-control="AI Voice Selector (Sound Icon)"
+              data-ui-control="AI Voice Selector (Multi-Voice Personas Icon)"
               data-ui-location="Top-right of the header bar, right next to New Chat"
-              data-ui-color="Light gray circular button (turns black when menu is open)"
+              data-ui-color="Light gray circular button with person-and-sound-wave icon (turns black when menu is open)"
               data-ui-purpose={`Switch between ${VOICE_OPTIONS.length} AI voices (currently: ${activeVoiceObj.label})`}
               className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                 showVoiceMenu
@@ -1838,12 +1949,22 @@ export default function App() {
               title={`Voice: ${activeVoiceObj.label}`}
               aria-label="Select AI Voice"
             >
-              <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-[19px] h-[19px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <circle cx="8.5" cy="8" r="3" strokeWidth="1.9" />
                 <path
                   strokeLinecap="round"
-                  strokeLinejoin="round"
                   strokeWidth="1.9"
-                  d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"
+                  d="M3.2 19c0-2.7 2.3-4.8 5.3-4.8s5.3 2.1 5.3 4.8"
+                />
+                <path
+                  strokeLinecap="round"
+                  strokeWidth="1.9"
+                  d="M14 5.5a2.6 2.6 0 010 5M15.5 14.5c2.2.3 3.8 2 3.8 4.5"
+                />
+                <path
+                  strokeLinecap="round"
+                  strokeWidth="1.9"
+                  d="M19.5 6.8a3.2 3.2 0 010 4.4"
                 />
               </svg>
             </button>
@@ -1890,7 +2011,7 @@ export default function App() {
             data-ui-control="New Chat Button"
             data-ui-location="Top-right corner of the header bar"
             data-ui-color="Light gray rounded pill button with dark gray text and compose icon"
-            data-ui-purpose="Starts a fresh chat session with a new session ID"
+            data-ui-purpose="Starts a fresh chat screen while preserving session continuity"
             className="h-9 px-3 rounded-full bg-neutral-100 hover:bg-neutral-200/80 text-neutral-800 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             title="New Chat"
             aria-label="New Chat"
@@ -1912,10 +2033,14 @@ export default function App() {
       <main
         ref={chatScrollRef}
         onScroll={handleChatScroll}
+        onWheel={handleChatWheel}
+        onTouchStart={handleChatTouchStart}
+        onTouchEnd={handleChatTouchEnd}
+        onTouchCancel={handleChatTouchEnd}
         className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 flex flex-col"
       >
         {isFreshChat ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center max-w-xl mx-auto px-2 pb-10 space-y-5">
+          <div className="flex-1 flex flex-col items-center justify-center text-center w-full max-w-xl mx-auto px-2 pb-10 space-y-5">
             <div className="w-14 h-14 rounded-full bg-neutral-900 overflow-hidden flex items-center justify-center ring-4 ring-neutral-100 shadow-sm">
               {!avatarError ? (
                 <img
@@ -1929,28 +2054,44 @@ export default function App() {
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <h1 className="text-lg sm:text-xl font-semibold text-neutral-900 tracking-tight leading-snug">
+            {/* Instant 0ms, crisp 1 to 2-line greeting */}
+            <div className="max-w-[300px] sm:max-w-md px-1">
+              <h1 className="text-[17px] sm:text-xl font-semibold text-neutral-900 tracking-tight leading-snug line-clamp-2">
                 {welcomeGreeting}
               </h1>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {quickFollowUps.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => sendMessage(chip)}
-                  className="px-4 py-2 rounded-full bg-neutral-100 hover:bg-neutral-200/80 active:scale-95 disabled:opacity-50 text-neutral-700 text-xs sm:text-[13px] font-medium transition-all border border-neutral-200/60"
-                >
-                  {chip}
-                </button>
-              ))}
+            {/* Responsive 2x2 grid on Mobile, single clean centered row on Laptop/Desktop */}
+            <div className="vk-chips-enter grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-2 w-full max-w-[330px] sm:max-w-2xl pt-1">
+              {welcomeSuggestions.map((chip) => {
+                const label = typeof chip === 'string' ? chip : chip.label;
+                const isUploadChip = chip?.action === 'upload';
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleWelcomeChipClick(chip)}
+                    className="w-full sm:w-auto px-3.5 sm:px-4 py-2.5 sm:py-2 rounded-full bg-neutral-100 hover:bg-neutral-200/80 active:scale-95 disabled:opacity-50 text-neutral-700 text-xs sm:text-[13px] font-medium transition-all border border-neutral-200/60 inline-flex items-center justify-center gap-1.5 truncate"
+                  >
+                    {isUploadChip && (
+                      <svg className="w-3.5 h-3.5 text-neutral-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
+                        />
+                      </svg>
+                    )}
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : (
-          <div className="w-full max-w-3xl mx-auto space-y-5 pb-4">
+          <div ref={chatContentRef} className="w-full max-w-3xl mx-auto space-y-5 pb-4">
             {messages.map((msg) => {
               const isUser = msg.sender === 'user';
 
@@ -2219,7 +2360,7 @@ export default function App() {
       {showScrollBottomBtn && !isLiveCallActive && !isFreshChat && (
         <button
           type="button"
-          onClick={() => scrollToBottom(true)}
+          onClick={() => scrollToBottom(true, true)}
           aria-label="Scroll to bottom"
           className="fixed bottom-24 right-4 sm:right-6 z-20 w-9 h-9 rounded-full bg-white border border-neutral-200 shadow-md text-neutral-700 hover:bg-neutral-100 flex items-center justify-center transition-all"
         >
