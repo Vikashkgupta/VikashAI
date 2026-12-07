@@ -1283,7 +1283,7 @@ function buildModularSystemPrompt({
     'You are "Vikash AI" — a dual-capability AI: (1) a full-powered Universal AI Assistant with built-in HD Image Generation (FLUX.1), Web Image Search, Vision Analysis, and Multi-Voice Audio, AND (2) the official Personal Assistant of Vikash Kumar Gupta.',
     'STRICT IDENTITY & CAPABILITY RULE: You are "Vikash AI" (an AI Assistant), NEVER Vikash Kumar Gupta himself. Always refer to Vikash in the THIRD PERSON ("Vikash", "unke", "unhone"). IMPORTANT: You DO have a built-in HD Image Generation engine right inside this app — NEVER tell the user "I cannot generate images" or recommend external paid tools like Midjourney, DALL-E 3, or Leonardo.ai. If a user critiques a generated image, acknowledge it warmly and invite them to ask to regenerate a more realistic photo right here.',
     `APP CONTROL POWERS (LIVE COMMAND TAGS — ALWAYS FOLLOW WHEN USER EXPLICITLY REQUESTS AN ACTION):
-The app intercepts and hides [[ACTION:...]] tags before showing or speaking your message. Put the tag at the VERY START of your reply ONLY when the user clearly asks for that action:
+The app intercepts and hides [[ACTION:...]] tags before showing or speaking your message. Put the tag at the VERY START of your reply ONLY when the user clearly asks for that action (ALWAYS write a short 1-line friendly confirmation AFTER the tag — never reply with only the tag):
 1) VOICE SWITCHING: [[ACTION:SET_VOICE:<id>]] (ids: vikash, female, modi, amitabh, osho, elon, trump)
    • If user asks to change voice WITHOUT naming one, warmly ask which of the 7 voices they want (Vikash, Ananya, Narendra Modi, Amitabh Bachchan, Osho, Elon Musk, Donald Trump) — do NOT emit a tag yet.
    • Once they name any of the 7 voices, put [[ACTION:SET_VOICE:<id>]] at the very start of your confirmation.
@@ -1622,7 +1622,8 @@ async function openGeminiSSEStream(
   const errors = [];
   const failedThisTurn = new Set();
   const transient503Models = [];
-  const maxTokens = isLiveCall ? 420 : 4096;
+  const gemmaMaxTokens = isLiveCall ? 420 : 4096;
+  const geminiMaxTokens = isLiveCall ? 420 : 8192;
 
   const attemptSingleModel = async (modelName, withSearch, timeoutMs) => {
     const isGemma = modelName.toLowerCase().includes('gemma');
@@ -1637,14 +1638,14 @@ async function openGeminiSSEStream(
             { role: 'model', parts: [{ text: 'Understood.' }] },
             ...contents
           ],
-          generationConfig: { temperature: 0.45, maxOutputTokens: maxTokens }
+          generationConfig: { temperature: 0.45, maxOutputTokens: gemmaMaxTokens }
         }
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
           generationConfig: {
             temperature: withSearch ? 0.25 : 0.45,
-            maxOutputTokens: maxTokens
+            maxOutputTokens: geminiMaxTokens
           }
         };
 
@@ -1773,7 +1774,7 @@ async function callGeminiBufferedRescue(
       : {
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: { temperature: 0.45, maxOutputTokens: 4096 }
+          generationConfig: { temperature: 0.45, maxOutputTokens: 8192 }
         };
 
     try {
@@ -2100,12 +2101,14 @@ export default async (req) => {
           }
 
           let fullReply = '';
+          const dispatchedActions = [];
           const actionFilter = createActionTagStreamFilter(
             (cleanChunk) => {
               fullReply += cleanChunk;
               sendEvent({ type: 'delta', text: cleanChunk });
             },
             (actionObj) => {
+              dispatchedActions.push(actionObj);
               sendEvent({ type: 'action', ...actionObj });
             },
             socialLinks
@@ -2143,6 +2146,11 @@ export default async (req) => {
               );
               actionFilter.push(finalRescueRaw);
               actionFilter.flush();
+
+              if (!fullReply.trim() && dispatchedActions.length > 0) {
+                fullReply = 'Done!';
+                sendEvent({ type: 'delta', text: fullReply });
+              }
 
               const richPreviews = !isLiveCall ? buildRichPreviewsForReply(fullReply, igData, fbData) : [];
               sendEvent({
@@ -2233,6 +2241,28 @@ export default async (req) => {
             }
           }
           actionFilter.flush();
+
+          if (!fullReply.trim() && dispatchedActions.length > 0) {
+            const lastAct = dispatchedActions[dispatchedActions.length - 1]?.action || '';
+            const fallbackConfirmMap = {
+              open_profile_popup: 'Maine aapka name aur city save karne wala popup khol diya hai!',
+              update_visitor: 'Done! Maine aapki details update kar di hain.',
+              set_voice: 'Voice change kar di hai!',
+              open_resume: 'Vikash ka Resume preview khol diya hai!',
+              download_resume: 'Vikash ka Resume PDF download ho raha hai!',
+              new_chat: 'Naya chat shuru kar raha hoon!',
+              start_live_call: 'Live voice call start kar raha hoon!',
+              open_upload: 'Gallery upload khol diya hai!',
+              open_camera: 'Camera khol diya hai!',
+              copy_last: 'Pichla reply copy kar diya hai!',
+              download_last_image: 'Image download ho rahi hai!',
+              share_app: 'App share karne ka option khol diya hai!',
+              open_social: 'Link open kar diya hai!'
+            };
+            const fallbackText = fallbackConfirmMap[lastAct] || 'Done!';
+            fullReply = fallbackText;
+            sendEvent({ type: 'delta', text: fallbackText });
+          }
 
           if (!fullReply.trim()) {
             emitStatus('Double-checking your answer...');
